@@ -342,6 +342,27 @@ export const feeHandlers = [
       student: s,
     })
   }),
+  /* Like the API: a student may change only the guardian's mobile and the address. */
+  http.patch('/api/v1/me', async ({ request }) => {
+    if (!isStudentCaller(request)) return
+    await delay(300)
+    const b = (await request.json()) as Schemas['UpdateMeDto']
+    if (b.fullName !== undefined || b.phone !== undefined)
+      return error(403, 'One or more fields cannot be changed by your account')
+    const s = meStudent()
+    Object.assign(s, b, { updatedAt: now() })
+    return HttpResponse.json({
+      id: '00000000-0000-4000-8000-000000000002',
+      email: s.guardianEmail,
+      role: 'STUDENT',
+      fullName: `${s.firstName} ${s.lastName}`,
+      phone: s.guardianPhone,
+      isActive: true,
+      createdAt: '2026-06-01T09:00:00.000Z',
+      updatedAt: now(),
+      student: s,
+    })
+  }),
 
   /* admin: fees */
   http.get('/api/v1/fees', ({ request }) => {

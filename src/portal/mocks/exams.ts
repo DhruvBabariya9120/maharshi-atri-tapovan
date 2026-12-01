@@ -282,6 +282,16 @@ export const examHandlers = [
       return error(400, ['subjects.passMarks must not be more than maxMarks'])
     const existing = papers.filter((p) => p.examId === e.id)
     const keep = new Set(b.subjects.map((s) => s.subjectId))
+    // Like the API: papers with marks can't be dropped, and max marks can't go below a saved mark.
+    const marked = (paperId: string) => marks.filter((m) => m.examSubjectId === paperId)
+    if (existing.some((p) => !keep.has(p.subjectId) && marked(p.id).length))
+      return error(409, "A paper that has marks can't be removed or change subject")
+    for (const s of b.subjects) {
+      const p = existing.find((x) => x.subjectId === s.subjectId)
+      const top = p ? Math.max(0, ...marked(p.id).map((m) => m.marksObtained ?? 0)) : 0
+      if (s.maxMarks < top)
+        return error(409, `Max marks can't be below a mark already saved (${top})`)
+    }
     existing
       .filter((p) => !keep.has(p.subjectId))
       .forEach((p) => {

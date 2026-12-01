@@ -2,15 +2,71 @@ import { useEffect, useRef } from 'react'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertCircle, Inbox, Loader2 } from 'lucide-react'
-import { ApiError } from './api/client'
+import { ApiError, UserFacingError } from './api/client'
+
+/** Database constraints the API can name in a 409, in words office staff use. */
+const CONSTRAINTS: [RegExp, string][] = [
+  [/uq_student_enrollments_class_id_roll_no/i, 'Roll no. is already taken in this class.'],
+  [/uq_student_enrollments_\w*academic_year/i, 'This student is already enrolled in that year.'],
+  [/uq_subjects_code/i, 'Another subject already uses this code.'],
+  [/uq_subjects_name/i, 'A subject with this name already exists.'],
+  [/uq_academic_years_name/i, 'An academic year with this name already exists.'],
+  [/uq_classes_\w*standard/i, 'This class already exists in that year.'],
+  [/uq_grade_scales_name/i, 'A grade scale with this name already exists.'],
+  [/uq_\w*email/i, 'This email is already used by another account.'],
+  [/uq_\w+/i, 'That value is already in use. Use a different one.'],
+]
+
+/** Field names in validation messages ("rollNo must not be less than 1"), as labels. */
+const FIELDS: Record<string, string> = {
+  rollNo: 'Roll no.',
+  dob: 'Date of birth',
+  admissionDate: 'Admission date',
+  guardianEmail: 'Guardian email',
+  guardianPhone: 'Guardian mobile',
+  guardianName: 'Guardian name',
+  pincode: 'PIN code',
+  aadhaarNo: 'Aadhaar no.',
+  maxMarks: 'Max marks',
+  passMarks: 'Pass marks',
+  marksObtained: 'Marks',
+  examDate: 'Paper date',
+  totalAmount: 'Amount',
+  referenceNo: 'Reference no.',
+  paidOn: 'Payment date',
+  startDate: 'Start date',
+  endDate: 'End date',
+  standard: 'Class name',
+}
+
+const sentence = (s: string) => {
+  const t = s.trim()
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.') : t
+}
+
+/** One API message in plain words: constraint names mapped, field names turned into labels. */
+function humanize(msg: string) {
+  const known = CONSTRAINTS.find(([re]) => re.test(msg))
+  if (known) return known[1]
+  // "items.0.rollNo must not be less than 1" / "subjects.2.maxMarks must be a number"
+  // Only camelCase names: "UTR is already used" is already a sentence.
+  const field = /^(?:\w+\.\d+\.)?([a-z][a-zA-Z]*)\s+(must|should|is|has)\b(.*)$/.exec(msg)
+  if (field) {
+    const label = FIELDS[field[1]] ?? field[1].replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
+    return sentence(`${label} ${field[2]}${field[3]}`)
+  }
+  return sentence(msg)
+}
 
 /** Turn any thrown error into a sentence for a toast or notice. */
 // eslint-disable-next-line react-refresh/only-export-components
 export function errorText(err: unknown, fallback = 'Something went wrong. Try again.') {
   if (err instanceof ApiError) {
     if (err.status >= 500) return 'The server had a problem. Try again in a minute.'
-    return err.message || fallback
+    const msgs = [...new Set(err.messages.map(humanize))].filter(Boolean)
+    return msgs.length ? msgs.join(' ') : fallback
   }
+  if (err instanceof UserFacingError) return err.message
   return fallback
 }
 
@@ -216,6 +272,8 @@ export function ConfirmDialog({
   body,
   confirmLabel,
   busy,
+  disabled,
+  variant = 'danger',
   onConfirm,
   onClose,
 }: {
@@ -224,6 +282,9 @@ export function ConfirmDialog({
   body: ReactNode
   confirmLabel: string
   busy?: boolean
+  disabled?: boolean
+  /** Danger for destructive actions; primary for "are you sure" on ordinary ones. */
+  variant?: 'danger' | 'primary'
   onConfirm: () => void
   onClose: () => void
 }) {
@@ -237,7 +298,7 @@ export function ConfirmDialog({
           <Btn variant="outline" onClick={onClose}>
             Cancel
           </Btn>
-          <Btn variant="danger" busy={busy} onClick={onConfirm}>
+          <Btn variant={variant} busy={busy} disabled={disabled} onClick={onConfirm}>
             {confirmLabel}
           </Btn>
         </>

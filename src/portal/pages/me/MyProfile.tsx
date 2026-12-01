@@ -50,7 +50,8 @@ export function MyProfile() {
       toast.success('Photo updated')
       qc.invalidateQueries({ queryKey: ['me'] })
     },
-    onError: (err) => toast.error(errorText(err, (err as Error).message)),
+    onError: (err) =>
+      toast.error(errorText(err, "That didn't work. Check your connection and try again.")),
   })
 
   if (me.isPending)
@@ -143,7 +144,11 @@ export function MyProfile() {
             </Detail>
           </dl>
           <p className="text-muted text-[13px]">
-            Something wrong? Ask the school office to correct it.
+            You can update the guardian's mobile and the address in{' '}
+            <Link to="/me/account" className="text-brand font-medium">
+              Account settings
+            </Link>
+            . For anything else, ask the school office.
           </p>
         </section>
 

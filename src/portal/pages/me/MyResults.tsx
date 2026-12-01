@@ -2,6 +2,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 import { api, type Schemas } from '../../api/client'
+import { progressPercent } from '../../format'
 import { PageHeader, Pill, errorText, fmtDate } from '../../ui'
 import { ProgressBar } from '../fees/common'
 import { EXAM_TYPES, ordinal, pctText } from '../exams/common'
@@ -130,7 +131,7 @@ export function MyResults() {
                               percent={
                                 s.isAbsent || s.marksObtained === null
                                   ? 0
-                                  : Math.round((s.marksObtained / s.maxMarks) * 100)
+                                  : progressPercent(s.marksObtained, s.maxMarks)
                               }
                               tone={s.isPass ? 'blue' : 'red'}
                             />

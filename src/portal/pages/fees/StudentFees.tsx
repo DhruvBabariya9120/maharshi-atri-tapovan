@@ -354,6 +354,13 @@ function RecordPaymentDialog({
         : method === 'BANK_TRANSFER'
           ? 'Bank reference'
           : 'Reference'
+  // Anything but cash needs a reference, or the payment can't be traced on a statement.
+  const refMissing = method !== 'CASH' && !referenceNo.trim()
+  const dateError = !paidOn
+    ? 'Pick the date it was paid'
+    : paidOn > today()
+      ? "Can't be in the future"
+      : undefined
 
   return (
     <Dialog
@@ -367,7 +374,7 @@ function RecordPaymentDialog({
           </Btn>
           <Btn
             busy={save.isPending}
-            disabled={!!amountError || !paidOn || paidOn > today()}
+            disabled={!!amountError || !!dateError || refMissing}
             onClick={() => save.mutate()}
           >
             Save payment
@@ -404,15 +411,16 @@ function RecordPaymentDialog({
         </div>
       </fieldset>
       {method !== 'CASH' && (
-        <FieldWrap label={refLabel} htmlFor="rp-ref">
+        <FieldWrap
+          label={refLabel}
+          htmlFor="rp-ref"
+          required
+          hint={`Required for ${METHODS[method]} payments, so this one can be traced later.`}
+        >
           <Input id="rp-ref" value={referenceNo} onChange={(e) => setReferenceNo(e.target.value)} />
         </FieldWrap>
       )}
-      <FieldWrap
-        label="Paid on"
-        htmlFor="rp-date"
-        error={paidOn > today() ? "Can't be in the future" : undefined}
-      >
+      <FieldWrap label="Paid on" htmlFor="rp-date" error={dateError}>
         <Input
           id="rp-date"
           type="date"
@@ -634,6 +642,11 @@ function CashDialog({
   })
   const amountError =
     amount && (!MONEY.test(amount) || Number(amount) <= 0) ? 'Enter an amount like 500' : undefined
+  const dateError = !paidOn
+    ? 'Pick the date it was paid'
+    : paidOn > today()
+      ? "Can't be in the future"
+      : undefined
   return (
     <Dialog
       open
@@ -641,12 +654,17 @@ function CashDialog({
       title="Record cash payment"
       footer={
         <>
+          {!yearId && (
+            <span className="mr-auto self-center text-[13px] text-amber-700">
+              Set a current academic year first.
+            </span>
+          )}
           <Btn variant="outline" onClick={onClose}>
             Cancel
           </Btn>
           <Btn
             busy={save.isPending}
-            disabled={!amount || !!amountError || !yearId || !paidOn || paidOn > today()}
+            disabled={!amount || !!amountError || !yearId || !!dateError}
             onClick={() => save.mutate()}
           >
             Save and create receipt
@@ -672,7 +690,13 @@ function CashDialog({
             ))}
           </Select>
         </FieldWrap>
-        <FieldWrap label="Amount (₹)" htmlFor="cp-amount" error={amountError}>
+        <FieldWrap
+          label="Amount (₹)"
+          htmlFor="cp-amount"
+          required
+          hint={amount ? undefined : 'Enter the cash received'}
+          error={amountError}
+        >
           <Input
             id="cp-amount"
             inputMode="decimal"
@@ -690,7 +714,7 @@ function CashDialog({
           onChange={(e) => setTitle(e.target.value)}
         />
       </FieldWrap>
-      <FieldWrap label="Paid on" htmlFor="cp-date">
+      <FieldWrap label="Paid on" htmlFor="cp-date" error={dateError}>
         <Input
           id="cp-date"
           type="date"

@@ -298,6 +298,34 @@ const invite = (
   return inv
 }
 
+/** Archived (soft-deleted) students, kept so POST /students/:id/restore can bring them back. */
+const archived: Student[] = []
+
+/** Same rules as the API's StudentListItemDto.portalStatus. */
+function portalStatusOf(s: Student): Schemas['StudentListItemDto']['portalStatus'] {
+  const mine = invitations.filter((i) => i.studentId === s.id)
+  if (mine.some((i) => i.status === 'ACCEPTED'))
+    return s.status === 'INACTIVE' ? 'DEACTIVATED' : 'ACTIVE'
+  if (mine.some((i) => i.status === 'PENDING' && i.expiresAt > now())) return 'INVITED'
+  if (mine.some((i) => i.status === 'EXPIRED' || (i.status === 'PENDING' && i.expiresAt <= now())))
+    return 'INVITE_EXPIRED'
+  return 'NOT_INVITED'
+}
+
+/** A list row: the student plus that year's class, roll no and boarding. */
+function listItem(s: Student, yearId: string): Schemas['StudentListItemDto'] {
+  const e = enrollments.find((x) => x.studentId === s.id && x.academicYearId === yearId)
+  return {
+    ...s,
+    currentClassName: e ? (classes.find((c) => c.id === e.classId)?.standard ?? null) : null,
+    rollNo: e?.rollNo ?? null,
+    boarding: e?.boarding ?? null,
+    feeStatus: 'NO_FEES',
+    hasOverdue: false,
+    portalStatus: portalStatusOf(s),
+  }
+}
+
 export const studentHandlers = [
   /* students */
   http.get('/api/v1/students', async ({ request }) => {
@@ -305,6 +333,7 @@ export const studentHandlers = [
     const p = new URL(request.url).searchParams
     const q = (p.get('q') ?? '').toLowerCase()
     const classId = p.get('classId')
+    const yearId = p.get('academicYearId')
     const status = p.get('status')
     const sort = (p.get('sort') ?? 'name') as 'name' | 'admissionNo' | 'createdAt'
     const dir = p.get('order') === 'desc' ? -1 : 1
@@ -315,18 +344,28 @@ export const studentHandlers = [
         (s) =>
           (!q || `${s.firstName} ${s.lastName} ${s.admissionNo}`.toLowerCase().includes(q)) &&
           (!status || s.status === status) &&
-          (!classId || enrollments.some((e) => e.studentId === s.id && e.classId === classId))
+          (!classId || enrollments.some((e) => e.studentId === s.id && e.classId === classId)) &&
+          (!yearId || enrollments.some((e) => e.studentId === s.id && e.academicYearId === yearId))
       )
       .sort((a, b) => {
         const key = (s: Student) => (sort === 'name' ? `${s.firstName} ${s.lastName}` : s[sort])
         return key(a).localeCompare(key(b)) * dir
       })
     return HttpResponse.json({
-      items: list.slice((page - 1) * limit, page * limit),
+      items: list
+        .slice((page - 1) * limit, page * limit)
+        .map((s) => listItem(s, yearId ?? current.id)),
       page,
       limit,
       total: list.length,
     })
+  }),
+  http.post('/api/v1/students/:id/restore', ({ params }) => {
+    const i = archived.findIndex((s) => s.id === params.id)
+    if (i < 0) return error(404, 'Student not found')
+    const [s] = archived.splice(i, 1)
+    students.push(s)
+    return HttpResponse.json(s)
   }),
   http.post('/api/v1/students', async ({ request }) => {
     await delay(400)
@@ -382,20 +421,27 @@ export const studentHandlers = [
     await delay(300)
     const s = students.find((x) => x.id === params.id)
     if (!s) return error(404, 'Student not found')
-    Object.assign(s, await body<Schemas['UpdateStudentDto']>(request), { updatedAt: now() })
+    const b = await body<Schemas['UpdateStudentDto']>(request)
+    if ((b.dob ?? s.dob) >= (b.admissionDate ?? s.admissionDate))
+      return error(400, ['Date of birth must be before the admission date'])
+    Object.assign(s, b, { updatedAt: now() })
     return HttpResponse.json(s)
   }),
   http.patch('/api/v1/students/:id/status', async ({ params, request }) => {
     const s = students.find((x) => x.id === params.id)
     if (!s) return error(404, 'Student not found')
     Object.assign(s, await body<Schemas['UpdateStudentStatusDto']>(request), { updatedAt: now() })
+    // Like the API: an inactive student's pending invite is cancelled.
+    if (s.status === 'INACTIVE')
+      invitations.forEach(
+        (i) => i.studentId === s.id && i.status === 'PENDING' && (i.status = 'REVOKED')
+      )
     return HttpResponse.json(s)
   }),
   http.delete('/api/v1/students/:id', ({ params }) => {
-    students.splice(
-      students.findIndex((s) => s.id === params.id),
-      1
-    )
+    const i = students.findIndex((s) => s.id === params.id)
+    if (i < 0) return error(404, 'Student not found')
+    archived.push(...students.splice(i, 1))
     return noContent()
   }),
 

@@ -25,6 +25,22 @@ const blankPaper = (max = '25', pass = '9'): Paper => ({
   examDate: '',
 })
 
+/** Same words on the locked subject select and the disabled remove button. */
+const LOCKED = 'This paper has marks, so its subject can’t change and it can’t be removed'
+
+/** Which of the two requests failed, so the message can say what was and wasn't saved. */
+class StepError extends Error {
+  step: 'create' | 'papers' | 'details'
+  reason: unknown
+  papersSaved: boolean
+  constructor(step: StepError['step'], reason: unknown, papersSaved = false) {
+    super(step)
+    this.step = step
+    this.reason = reason
+    this.papersSaved = papersSaved
+  }
+}
+
 export function ExamForm() {
   const { id } = useParams()
   const exam = useQuery({
@@ -68,8 +84,10 @@ function Body({ exam }: { exam?: Detail }) {
   const [classId, setClassId] = useState(exam?.classId ?? '')
   const [startDate, setStartDate] = useState(exam?.startDate?.slice(0, 10) ?? '')
   const [endDate, setEndDate] = useState(exam?.endDate?.slice(0, 10) ?? '')
-  const [scalePick, setScale] = useState(exam?.gradeScaleId ?? '')
-  const scaleId = scalePick || defaultScale
+  // null = not picked yet: a new exam uses the default scale. An existing exam keeps its own,
+  // including "no grades".
+  const [scalePick, setScale] = useState<string | null>(exam ? (exam.gradeScaleId ?? '') : null)
+  const scaleId = scalePick ?? defaultScale
   const [papers, setPapers] = useState<Paper[]>(
     exam?.subjects.length
       ? exam.subjects.map((s) => ({
@@ -85,6 +103,31 @@ function Body({ exam }: { exam?: Detail }) {
   // Existing papers keep their exam-subject id as `key`.
   const withMarks = new Set(exam?.subjects.filter((s) => s.enteredCount > 0).map((s) => s.id))
   const createdId = useRef<string | null>(null)
+  // What the server has now, so each request is only sent when its part changed, and a
+  // retry after a partial failure only re-sends the part that failed.
+  const savedDetails = useRef<string | null>(
+    exam
+      ? JSON.stringify({
+          name: exam.name,
+          type: exam.type,
+          gradeScaleId: exam.gradeScaleId || undefined,
+          startDate: exam.startDate?.slice(0, 10) || undefined,
+          endDate: exam.endDate?.slice(0, 10) || undefined,
+        })
+      : null
+  )
+  const savedPapers = useRef<string | null>(
+    exam
+      ? JSON.stringify(
+          exam.subjects.map((s) => ({
+            subjectId: s.subjectId,
+            maxMarks: s.maxMarks,
+            passMarks: s.passMarks,
+            examDate: s.examDate?.slice(0, 10) || undefined,
+          }))
+        )
+      : null
+  )
 
   const setPaper = (key: string, patch: Partial<Paper>) =>
     setPapers((ps) => ps.map((p) => (p.key === key ? { ...p, ...patch } : p)))
@@ -98,6 +141,7 @@ function Body({ exam }: { exam?: Detail }) {
     if (pass > max) return "Pass marks can't be more than max"
     if (startDate && p.examDate && p.examDate < startDate)
       return 'Paper date is before the exam starts'
+    if (endDate && p.examDate && p.examDate > endDate) return 'Paper date is after the exam ends'
     return null
   }
   const duplicate = papers.map((p) => p.subjectId).filter((s, i, a) => s && a.indexOf(s) !== i)
@@ -111,35 +155,80 @@ function Body({ exam }: { exam?: Detail }) {
         startDate: startDate || undefined,
         endDate: endDate || undefined,
       }
-      // Two requests: if the papers PUT fails after the POST worked, a retry must update
-      // that exam instead of creating a second one.
-      const existingId = exam?.id ?? createdId.current
-      const saved = existingId
-        ? await api<Detail>(`/exams/${existingId}`, { method: 'PATCH', body: details })
-        : await api<Detail>('/exams', {
-            method: 'POST',
-            body: { ...details, academicYearId: yearId, classId },
-          })
-      createdId.current = saved.id
-      return api<Detail>(`/exams/${saved.id}/subjects`, {
-        method: 'PUT',
-        body: {
-          subjects: papers.map((p) => ({
-            subjectId: p.subjectId,
-            maxMarks: Number(p.maxMarks),
-            passMarks: Number(p.passMarks),
-            examDate: p.examDate || undefined,
-          })),
-        },
-      })
+      const subjects = papers.map((p) => ({
+        subjectId: p.subjectId,
+        maxMarks: Number(p.maxMarks),
+        passMarks: Number(p.passMarks),
+        examDate: p.examDate || undefined,
+      }))
+      const detailsKey = JSON.stringify(details)
+      const papersKey = JSON.stringify(subjects)
+
+      // A new exam is created first. If its papers then fail, a retry updates that exam
+      // instead of creating a second one.
+      let id = exam?.id ?? createdId.current
+      let result: Detail | null = null
+      if (!id) {
+        result = await api<Detail>('/exams', {
+          method: 'POST',
+          body: { ...details, academicYearId: yearId, classId },
+        }).catch((err) => {
+          throw new StepError('create', err)
+        })
+        id = createdId.current = result.id
+        savedDetails.current = detailsKey
+      }
+      // Papers before details: the server can refuse a paper change (marks below a new max,
+      // a subject swap on a paper with marks). Sent first, a refusal leaves nothing half-saved.
+      let papersSaved = false
+      if (papersKey !== savedPapers.current) {
+        result = await api<Detail>(`/exams/${id}/subjects`, {
+          method: 'PUT',
+          body: { subjects },
+        }).catch((err) => {
+          throw new StepError('papers', err)
+        })
+        savedPapers.current = papersKey
+        papersSaved = true
+      }
+      if (detailsKey !== savedDetails.current) {
+        result = await api<Detail>(`/exams/${id}`, { method: 'PATCH', body: details }).catch(
+          (err) => {
+            throw new StepError('details', err, papersSaved)
+          }
+        )
+        savedDetails.current = detailsKey
+      }
+      return { id, name: result?.name ?? details.name, changed: !!result }
     },
     onSuccess: (d) => {
       qc.invalidateQueries({ queryKey: ['exams'] })
       qc.invalidateQueries({ queryKey: ['dashboard'] })
-      toast.success(exam ? 'Exam saved' : `Created ${d.name}. Enter marks for each paper next.`)
+      toast.success(
+        !exam
+          ? `Created ${d.name}. Enter marks for each paper next.`
+          : d.changed
+            ? 'Exam saved'
+            : 'No changes to save'
+      )
       navigate(`/admin/exams/${d.id}`)
     },
-    onError: (err) => toast.error(errorText(err)),
+    onError: (err) => {
+      if (!(err instanceof StepError)) return toast.error(errorText(err))
+      const why = errorText(err.reason)
+      if (err.step === 'create') return toast.error(why)
+      if (err.step === 'papers')
+        return toast.error(
+          exam
+            ? `Papers not saved: ${why} Nothing was changed.`
+            : `The exam was created, but its papers weren't saved: ${why} Fix them and save again.`
+        )
+      toast.error(
+        err.papersSaved
+          ? `Papers saved, but the exam details weren't: ${why} Save again to retry.`
+          : `Exam details not saved: ${why}`
+      )
+    },
   })
 
   const problem = !name.trim()
@@ -288,7 +377,8 @@ function Body({ exam }: { exam?: Detail }) {
           <h2 className="font-display text-heading text-[17px] font-semibold">Papers</h2>
           {hasMarks && (
             <span className="text-[13px] text-amber-700">
-              Marks are already entered. Changing max or pass marks affects results.
+              Marks are already entered. Changing max or pass marks affects results, and max marks
+              can't go below a mark already saved.
             </span>
           )}
         </div>
@@ -314,8 +404,12 @@ function Body({ exam }: { exam?: Detail }) {
                       <Select
                         aria-label="Subject"
                         value={p.subjectId}
+                        // The server refuses a subject swap on a paper with marks (FE-17).
+                        disabled={withMarks.has(p.key)}
+                        title={withMarks.has(p.key) ? LOCKED : undefined}
                         onChange={(e) => setPaper(p.key, { subjectId: e.target.value })}
                         error={dup ? 'dup' : undefined}
+                        className="disabled:cursor-not-allowed disabled:bg-slate-50"
                       >
                         <option value="">Choose…</option>
                         {activeSubjects.map((s) => (
@@ -356,6 +450,8 @@ function Body({ exam }: { exam?: Detail }) {
                       <Input
                         aria-label="Paper date"
                         type="date"
+                        min={startDate || undefined}
+                        max={endDate || undefined}
                         value={p.examDate}
                         onChange={(e) => setPaper(p.key, { examDate: e.target.value })}
                       />
@@ -368,16 +464,8 @@ function Body({ exam }: { exam?: Detail }) {
                           // The API refuses to drop a paper that has marks (409), after the
                           // exam details were already saved. Block it here instead.
                           disabled={withMarks.has(p.key)}
-                          aria-label={
-                            withMarks.has(p.key)
-                              ? 'This paper has marks and can’t be removed'
-                              : 'Remove paper'
-                          }
-                          title={
-                            withMarks.has(p.key)
-                              ? 'This paper has marks and can’t be removed'
-                              : undefined
-                          }
+                          aria-label={withMarks.has(p.key) ? LOCKED : 'Remove paper'}
+                          title={withMarks.has(p.key) ? LOCKED : undefined}
                           onClick={() => setPapers((ps) => ps.filter((x) => x.key !== p.key))}
                         >
                           <X className="h-4 w-4" />

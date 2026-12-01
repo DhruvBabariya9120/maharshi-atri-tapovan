@@ -1,6 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- shared labels sit next to the small components that use them */
 import { useQuery } from '@tanstack/react-query'
 import { api, type Schemas } from '../../api/client'
+import { progressPercent } from '../../format'
 import { Pill } from '../../ui'
 
 export type FeeType = Schemas['StudentFeeDto']['feeType']
@@ -40,11 +41,9 @@ export const inr = (amount: string | number | null | undefined) =>
       Number(amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 /** Paid share of a fee, for progress bars only (display, not arithmetic on money). */
-export const paidPercent = (f: { totalAmount: string; paidAmount: string }) => {
-  const total = Number(f.totalAmount)
-  // floor, not round: ₹44,999 of ₹45,000 must not read as 100%.
-  return total > 0 ? Math.min(100, Math.floor((Number(f.paidAmount) / total) * 100)) : 100
-}
+export const paidPercent = (f: { totalAmount: string; paidAmount: string }) =>
+  // A ₹0 fee has nothing left to pay. Same rounding as the dashboard (progressPercent).
+  Number(f.totalAmount) > 0 ? progressPercent(f.paidAmount, f.totalAmount) : 100
 
 /** Today as YYYY-MM-DD in the user's own time zone (toISOString() is UTC: a day behind before 05:30 IST). */
 export const localToday = () => {

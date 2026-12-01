@@ -10,6 +10,10 @@ import { ExamStatus } from './common'
 type Sheet = Schemas['MarksSheetDto']
 type Cell = { marks: string; absent: boolean }
 
+const sameCells = (a: Record<string, Cell>, b: Record<string, Cell>) =>
+  Object.keys(a).length === Object.keys(b).length &&
+  Object.keys(a).every((k) => b[k] && a[k].marks === b[k].marks && a[k].absent === b[k].absent)
+
 export function MarksEntry() {
   const { id = '', paperId = '' } = useParams()
   const exam = useQuery({
@@ -101,7 +105,11 @@ function Grid({ exam, sheet }: { exam: Schemas['ExamDetailDto']; sheet: Sheet })
         },
       }),
     onSuccess: (r, sent) => {
+      // The saved state moves forward; cells typed while the request was in flight stay dirty.
       setOriginal(sent)
+      // If nothing was typed meanwhile, line the grid up with what was saved, so the
+      // dirty count is exactly 0 (no "Leave without saving? 0 marks…").
+      setCells((cur) => (sameCells(cur, sent) ? sent : cur))
       toast.success(
         `Saved ${r.saved} ${r.saved === 1 ? 'mark' : 'marks'} · ${r.enteredCount} of ${r.totalStudents} entered`
       )
@@ -116,8 +124,13 @@ function Grid({ exam, sheet }: { exam: Schemas['ExamDetailDto']; sheet: Sheet })
   const unsaved = dirty && !save.isPending
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
-      unsaved && currentLocation.pathname !== nextLocation.pathname
+      unsaved && changed.length > 0 && currentLocation.pathname !== nextLocation.pathname
   )
+  // Never ask about 0 unsaved marks: if the save landed after the navigation was held,
+  // let it through instead of showing "0 marks are not saved".
+  useEffect(() => {
+    if (blocker.state === 'blocked' && !unsaved) blocker.proceed()
+  }, [blocker, unsaved])
   useEffect(() => {
     if (!unsaved) return
     const warn = (e: BeforeUnloadEvent) => e.preventDefault()
@@ -382,7 +395,7 @@ function Grid({ exam, sheet }: { exam: Schemas['ExamDetailDto']; sheet: Sheet })
       </div>
 
       <ConfirmDialog
-        open={blocker.state === 'blocked'}
+        open={blocker.state === 'blocked' && unsaved}
         onClose={() => blocker.reset?.()}
         title="Leave without saving?"
         body={`${changed.length} ${changed.length === 1 ? 'mark is' : 'marks are'} not saved and will be lost.`}

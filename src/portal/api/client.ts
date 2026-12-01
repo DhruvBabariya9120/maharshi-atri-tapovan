@@ -25,6 +25,9 @@ export class ApiError extends Error {
   }
 }
 
+/** An error whose message is already written for the person using the app (e.g. a failed upload). */
+export class UserFacingError extends Error {}
+
 // The access token lives in memory only. The refresh token is an httpOnly
 // cookie scoped to /api/v1/auth, so a page reload calls refresh() to get a new one.
 let accessToken: string | null = null

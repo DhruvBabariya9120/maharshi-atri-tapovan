@@ -260,7 +260,8 @@ function AccountForm({
       setQrPreview(URL.createObjectURL(file))
       toast.success('QR uploaded. Save to show it to students.')
     },
-    onError: (err) => toast.error(errorText(err, (err as Error).message)),
+    onError: (err) =>
+      toast.error(errorText(err, "That didn't work. Check your connection and try again.")),
   })
 
   const clean = (k: TextField) => (k === 'ifsc' ? form.ifsc.trim().toUpperCase() : form[k].trim())
