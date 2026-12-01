@@ -121,7 +121,8 @@ export function PayFee() {
       )
       navigate('/me/fees')
     },
-    onError: (err) => toast.error(errorText(err, (err as Error).message)),
+    onError: (err) =>
+      toast.error(errorText(err, "That didn't work. Check your connection and try again.")),
   })
 
   if (fees.isPending || accounts.isPending || sent.isPending)

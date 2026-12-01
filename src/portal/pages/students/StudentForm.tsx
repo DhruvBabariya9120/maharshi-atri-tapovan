@@ -1,5 +1,5 @@
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { useForm, useWatch, type FieldPath } from 'react-hook-form'
+import { useForm, useWatch, type FieldPath, type RegisterOptions } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -13,38 +13,57 @@ import { Btn, PageHeader, errorText } from '../../ui'
 import { BLOOD_GROUPS, fullName, type Student } from './common'
 
 const opt = z.string().trim()
-const schema = z.object({
-  firstName: z.string().trim().min(1, 'Enter the first name').max(100),
-  lastName: z.string().trim().min(1, 'Enter the last name').max(100),
-  dob: z.string().min(1, 'Pick the date of birth'),
-  gender: z.enum(['MALE', 'FEMALE', 'OTHER'], { message: 'Pick one' }),
-  admissionDate: z.string().min(1, 'Pick the admission date'),
-  bloodGroup: opt,
-  aadhaarNo: opt.refine(
-    (v) => !v || /^\d{12}$/.test(v.replace(/\s/g, '')),
-    'Aadhaar has 12 digits'
-  ),
-  motherTongue: opt,
-  previousSchool: opt,
-  guardianName: z.string().trim().min(1, "Enter the guardian's name"),
-  guardianRelation: z.string().trim().min(1, 'Pick the relation'),
-  guardianPhone: z
-    .string()
-    .trim()
-    .refine(
-      (v) => /^(\+?91)?[6-9]\d{9}$/.test(v.replace(/[\s-]/g, '')),
-      'Enter a 10-digit mobile number'
+const schema = z
+  .object({
+    firstName: z.string().trim().min(1, 'Enter the first name').max(100),
+    lastName: z.string().trim().min(1, 'Enter the last name').max(100),
+    dob: z.string().min(1, 'Pick the date of birth'),
+    gender: z.enum(['MALE', 'FEMALE', 'OTHER'], { message: 'Pick one' }),
+    admissionDate: z.string().min(1, 'Pick the admission date'),
+    bloodGroup: opt,
+    aadhaarNo: opt.refine(
+      (v) => !v || /^\d{12}$/.test(v.replace(/\s/g, '')),
+      'Aadhaar has 12 digits'
     ),
-  guardianEmail: z.email('Enter a valid email. The login invite goes here.'),
-  addressLine: opt,
-  city: opt,
-  state: opt,
-  pincode: opt.refine((v) => !v || /^\d{6}$/.test(v), 'PIN code has 6 digits'),
-  classId: opt,
-  rollNo: opt.refine((v) => !v || /^\d{1,4}$/.test(v), 'Roll no. is a number'),
-  boarding: z.enum(['HOSTEL', 'DAY_SCHOLAR']),
-  sendInvite: z.boolean(),
-})
+    motherTongue: opt,
+    previousSchool: opt,
+    guardianName: z.string().trim().min(1, "Enter the guardian's name"),
+    guardianRelation: z.string().trim().min(1, 'Pick the relation'),
+    guardianPhone: z
+      .string()
+      .trim()
+      .refine(
+        (v) => /^(\+?91)?[6-9]\d{9}$/.test(v.replace(/[\s-]/g, '')),
+        'Enter a 10-digit mobile number'
+      ),
+    guardianEmail: z.email('Enter a valid email. The login invite goes here.'),
+    addressLine: opt,
+    city: opt,
+    state: opt,
+    pincode: opt.refine((v) => !v || /^\d{6}$/.test(v), 'PIN code has 6 digits'),
+    classId: opt,
+    rollNo: opt.refine(
+      (v) => !v || (/^\d{1,4}$/.test(v) && Number(v) >= 1),
+      'Roll no. is a number from 1'
+    ),
+    boarding: z.enum(['HOSTEL', 'DAY_SCHOLAR']),
+    sendInvite: z.boolean(),
+  })
+  // Same rule as the API (400 "Date of birth must be before the admission date"), shown
+  // under the field before saving. Runs as soon as both dates are filled in.
+  .refine((v) => v.dob < v.admissionDate, {
+    path: ['dob'],
+    message: 'Date of birth must be before the admission date',
+    when: ({ value }) => {
+      const v = value as Partial<Record<'dob' | 'admissionDate', unknown>>
+      return (
+        typeof v.dob === 'string' &&
+        !!v.dob &&
+        typeof v.admissionDate === 'string' &&
+        !!v.admissionDate
+      )
+    },
+  })
 type Form = z.infer<typeof schema>
 
 const blank = (v: string) => (v === '' ? undefined : v)
@@ -117,8 +136,10 @@ const EMPTY = {
   pincode: '',
   classId: '',
   rollNo: '',
-  boarding: 'DAY_SCHOLAR',
-  sendInvite: true,
+  // A residential school: most new admissions live in the hostel.
+  boarding: 'HOSTEL',
+  // Off by default, so entering a batch of students doesn't email every guardian.
+  sendInvite: false,
 } as Partial<Form> as Form // gender stays unset until picked
 
 /** Map 400 messages like "items.0.guardianEmail must be an email" onto the matching field. */
@@ -126,9 +147,19 @@ function applyServerErrors(
   err: unknown,
   setError: (f: FieldPath<Form>, e: { message: string }) => void
 ) {
-  if (!(err instanceof ApiError) || err.status !== 400) return false
+  if (!(err instanceof ApiError)) return false
+  if (err.status === 409 && /uq_student_enrollments_class_id_roll_no/i.test(err.message)) {
+    setError('rollNo', { message: 'Roll no. is already taken in this class' })
+    return true
+  }
+  if (err.status !== 400) return false
   let mapped = false
   for (const m of err.messages) {
+    if (/date of birth must be before/i.test(m)) {
+      setError('dob', { message: 'Date of birth must be before the admission date' })
+      mapped = true
+      continue
+    }
     const hit = /^(?:items\.\d+\.)?(\w+)\s+(.+)$/.exec(m)
     if (hit && hit[1] in EMPTY) {
       setError(hit[1] as FieldPath<Form>, {
@@ -230,7 +261,9 @@ function FormBody({ student }: { student?: Student }) {
     name: FieldPath<Form>,
     label: string,
     extra: Partial<Parameters<typeof Input>[0]> = {},
-    required = false
+    required = false,
+    // e.g. { deps: ['dob'] }: re-check the date of birth when the admission date changes.
+    opts?: RegisterOptions<Form, FieldPath<Form>>
   ) => (
     <FieldWrap
       label={label}
@@ -238,7 +271,7 @@ function FormBody({ student }: { student?: Student }) {
       required={required}
       error={e[name as keyof Form]?.message}
     >
-      <Input id={name} error={e[name as keyof Form]?.message} {...extra} {...reg(name)} />
+      <Input id={name} error={e[name as keyof Form]?.message} {...extra} {...reg(name, opts)} />
     </FieldWrap>
   )
 
@@ -293,7 +326,7 @@ function FormBody({ student }: { student?: Student }) {
         {field('aadhaarNo', 'Aadhaar no.', { inputMode: 'numeric', placeholder: '12 digits' })}
         {field('motherTongue', 'Mother tongue', { placeholder: 'Gujarati' })}
         {field('previousSchool', 'Previous school')}
-        {field('admissionDate', 'Admission date', { type: 'date' }, true)}
+        {field('admissionDate', 'Admission date', { type: 'date' }, true, { deps: ['dob'] })}
       </Section>
 
       <Section title="Guardian">
@@ -358,15 +391,19 @@ function FormBody({ student }: { student?: Student }) {
               ))}
             </Select>
           </FieldWrap>
-          {classId && field('rollNo', 'Roll no.', { inputMode: 'numeric' })}
-          {classId && (
-            <FieldWrap label="Boarding" htmlFor="boarding">
-              <Select id="boarding" {...reg('boarding')}>
-                <option value="DAY_SCHOLAR">Day scholar</option>
-                <option value="HOSTEL">Hostel</option>
-              </Select>
-            </FieldWrap>
-          )}
+          {/* Always visible: "Bill a class → Hostel students" relies on it being right. */}
+          <FieldWrap
+            label="Boarding"
+            htmlFor="boarding"
+            hint={classId ? 'Decides hostel fees for this year.' : 'Saved once you pick a class.'}
+          >
+            <Select id="boarding" disabled={!classId} {...reg('boarding')}>
+              <option value="HOSTEL">Hostel</option>
+              <option value="DAY_SCHOLAR">Day scholar</option>
+            </Select>
+          </FieldWrap>
+          {classId &&
+            field('rollNo', 'Roll no.', { inputMode: 'numeric', placeholder: 'Optional' })}
           <label className="flex cursor-pointer items-start gap-2.5 text-sm sm:col-span-2 lg:col-span-3">
             <input
               type="checkbox"

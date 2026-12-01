@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -11,7 +11,75 @@ import { StudentAvatar, fullName } from '../students/common'
 import { FEE_TYPES, inr, type FeeType } from './common'
 
 type Mode = 'class' | 'student'
+type Boarding = '' | 'HOSTEL' | 'DAY_SCHOLAR'
 const MONEY = /^\d{1,9}(\.\d{1,2})?$/
+
+/** The API treats "Tuition  2026-27" and "tuition 2026-27" as the same fee name. */
+const sameTitle = (a: string) => a.trim().replace(/\s+/g, ' ').toLowerCase()
+
+/** `value`, once it has stopped changing for `ms` (so typing a fee name isn't a request per key). */
+function useDebounced<T>(value: T, ms: number) {
+  const [settled, setSettled] = useState(value)
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(value), ms)
+    return () => clearTimeout(t)
+  }, [value, ms])
+  return settled
+}
+
+/**
+ * How many students "Bill a class" will bill, and how many it will skip because they already
+ * have a fee with this name this year. Same rules as POST /classes/:id/fees: everyone enrolled
+ * in the class that year (optionally one boarding type).
+ */
+function useClassBillPreview(classId: string, yearId: string, boarding: Boarding, title: string) {
+  const enrolled = useQuery({
+    queryKey: ['students', 'in-class', yearId, classId],
+    queryFn: async () => {
+      const all: Schemas['StudentListItemDto'][] = []
+      for (let page = 1; page <= 20; page++) {
+        const r = await api<Schemas['PaginatedStudentsDto']>('/students', {
+          query: { academicYearId: yearId, classId, page, limit: 100 },
+        })
+        all.push(...r.items)
+        if (all.length >= r.total || !r.items.length) break
+      }
+      return all
+    },
+    enabled: !!classId && !!yearId,
+  })
+  // Fees in the class whose name matches; the search narrows it, sameTitle decides.
+  const existing = useQuery({
+    queryKey: ['fees', 'same-title', yearId, classId, sameTitle(title)],
+    queryFn: async () => {
+      const ids = new Set<string>()
+      for (let page = 1; page <= 20; page++) {
+        const r = await api<Schemas['PaginatedStudentFeesDto']>('/fees', {
+          query: {
+            academicYearId: yearId,
+            classId,
+            q: title.trim().replace(/\s+/g, ' '),
+            page,
+            limit: 100,
+          },
+        })
+        r.items
+          .filter((f) => sameTitle(f.title) === sameTitle(title))
+          .forEach((f) => ids.add(f.studentId))
+        if (page * 100 >= r.total || !r.items.length) break
+      }
+      return ids
+    },
+    enabled: !!classId && !!yearId && !!title.trim(),
+    staleTime: 0,
+  })
+  if (!classId) return null
+  if (enrolled.isPending || existing.isPending) return { loading: true as const }
+  if (enrolled.isError || existing.isError) return null
+  const targets = enrolled.data.filter((s) => !boarding || s.boarding === boarding)
+  const skipped = targets.filter((s) => existing.data.has(s.id)).length
+  return { loading: false as const, bills: targets.length - skipped, skipped }
+}
 
 export function AssignFees() {
   const navigate = useNavigate()
@@ -23,7 +91,7 @@ export function AssignFees() {
 
   const [mode, setMode] = useState<Mode>(params.get('student') ? 'student' : 'class')
   const [classId, setClassId] = useState('')
-  const [boarding, setBoarding] = useState<'' | 'HOSTEL' | 'DAY_SCHOLAR'>('')
+  const [boarding, setBoarding] = useState<Boarding>('')
   const [studentId, setStudentId] = useState(params.get('student') ?? '')
   const [search, setSearch] = useState('')
   const [feeType, setFeeType] = useState<FeeType>('TUITION')
@@ -48,6 +116,12 @@ export function AssignFees() {
 
   const defaultTitle = `${FEE_TYPES[feeType]} ${years.current?.name ?? ''}`.trim()
   const feeTitle = title.trim() || defaultTitle
+  const preview = useClassBillPreview(
+    mode === 'class' ? classId : '',
+    yearId,
+    boarding,
+    useDebounced(feeTitle, 400)
+  )
 
   const save = useMutation({
     mutationFn: async () => {
@@ -323,9 +397,29 @@ export function AssignFees() {
               </dd>
             </div>
           </dl>
+          {mode === 'class' && preview && (
+            <p
+              role="status"
+              className="bg-tint-blue-soft text-heading rounded-xl px-3.5 py-3 text-sm font-medium tabular-nums"
+            >
+              {preview.loading
+                ? 'Counting students…'
+                : `Bills ${preview.bills} ${preview.bills === 1 ? 'student' : 'students'}` +
+                  (preview.skipped
+                    ? ` · ${preview.skipped} already ${preview.skipped === 1 ? 'has' : 'have'} this fee`
+                    : '')}
+            </p>
+          )}
           {mode === 'class' && (
             <p className="text-muted text-[13px] leading-relaxed">
               Students who already have a fee with this name this year are skipped.
+            </p>
+          )}
+          {mode === 'class' && preview && !preview.loading && preview.bills === 0 && !problem && (
+            <p className="text-[13px] text-amber-700">
+              {preview.skipped
+                ? 'Everyone here already has this fee. Change the name to bill them again.'
+                : 'No students are enrolled in this class for this choice.'}
             </p>
           )}
           {problem && <p className="text-[13px] text-amber-700">{problem}</p>}

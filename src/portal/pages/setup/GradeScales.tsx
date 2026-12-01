@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { AlertTriangle, Plus, Trash2, X } from 'lucide-react'
 import { Input } from '../../../components/ui/Field'
 import { api, type Schemas } from '../../api/client'
+import { roundHalfUp } from '../../format'
 import { Btn, ConfirmDialog, PageHeader, errorText } from '../../ui'
 
 type Scale = Schemas['GradeScaleDto']
@@ -21,7 +22,7 @@ const TEMPLATE: Band[] = [
   { grade: 'E', minPercent: 0, maxPercent: 32.99, isPass: false },
 ]
 
-const r2 = (n: number) => Math.round(n * 100) / 100
+const r2 = (n: number) => roundHalfUp(n, 2)
 
 /** Bands must cover 0-100% with no gaps or overlaps (percentages have 2 decimals). */
 function checkBands(bands: Band[]) {

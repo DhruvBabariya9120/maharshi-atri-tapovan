@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Check, Circle, Loader2, Pencil, Trash2 } from 'lucide-react'
 import { api, type Schemas } from '../../api/client'
+import { progressPercent } from '../../format'
 import { Btn, ConfirmDialog, Dialog, errorText, fmtDate } from '../../ui'
 import { ProgressBar } from '../fees/common'
 import { EXAM_TYPES, ExamStatus, dateRange } from './common'
@@ -199,9 +200,7 @@ export function ExamDetail() {
                 )}
                 {e.subjects.map((s) => {
                   const done = s.totalStudents > 0 && s.enteredCount >= s.totalStudents
-                  const p = s.totalStudents
-                    ? Math.round((s.enteredCount / s.totalStudents) * 100)
-                    : 0
+                  const p = progressPercent(s.enteredCount, s.totalStudents)
                   return (
                     <tr key={s.id}>
                       <td className="text-heading font-semibold">{s.subjectName}</td>

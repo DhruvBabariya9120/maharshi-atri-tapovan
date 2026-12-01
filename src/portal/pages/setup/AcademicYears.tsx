@@ -21,17 +21,54 @@ import {
 
 type Year = Schemas['AcademicYearDto']
 
-const yearSchema = z
-  .object({
-    name: z.string().trim().min(1, 'Enter a name like 2027-28').max(50),
-    startDate: z.string().min(1, 'Pick a start date'),
-    endDate: z.string().min(1, 'Pick an end date'),
-  })
-  .refine((v) => !v.startDate || !v.endDate || v.endDate > v.startDate, {
-    path: ['endDate'],
-    message: 'End date must be after the start date',
-  })
-type YearForm = z.infer<typeof yearSchema>
+const datesFilled = ({ value }: { value: unknown }) => {
+  const v = value as Partial<Record<'startDate' | 'endDate', unknown>>
+  return (
+    typeof v.startDate === 'string' && !!v.startDate && typeof v.endDate === 'string' && !!v.endDate
+  )
+}
+
+/**
+ * The API's rules, checked here so the reason shows under the field before saving: end after
+ * start, no two years overlapping, no two years with the same name. `others` is every year
+ * except the one being edited.
+ */
+const yearSchema = (others: Year[]) =>
+  z
+    .object({
+      name: z
+        .string()
+        .trim()
+        .min(1, 'Enter a name like 2027-28')
+        .max(50)
+        .refine(
+          (n) => !others.some((y) => y.name.trim().toLowerCase() === n.toLowerCase()),
+          'A year with this name already exists'
+        ),
+      startDate: z.string().min(1, 'Pick a start date'),
+      endDate: z.string().min(1, 'Pick an end date'),
+    })
+    .refine((v) => v.endDate > v.startDate, {
+      path: ['endDate'],
+      message: 'End date must be after the start date',
+      when: datesFilled,
+    })
+    .superRefine(
+      (v, ctx) => {
+        if (v.endDate <= v.startDate) return
+        const clash = others.find(
+          (y) => v.startDate <= y.endDate.slice(0, 10) && y.startDate.slice(0, 10) <= v.endDate
+        )
+        if (clash)
+          ctx.addIssue({
+            code: 'custom',
+            path: ['startDate'],
+            message: `Overlaps ${clash.name} (${fmtDate(clash.startDate)} – ${fmtDate(clash.endDate)})`,
+          })
+      },
+      { when: datesFilled }
+    )
+type YearForm = z.infer<ReturnType<typeof yearSchema>>
 
 function status(y: Year) {
   if (y.isCurrent) return <Pill tone="blue">Current</Pill>
@@ -57,7 +94,7 @@ function YearFields({ form, idPrefix }: { form: UseFormReturn<YearForm>; idPrefi
           id={`${idPrefix}-start`}
           type="date"
           error={e.startDate?.message}
-          {...form.register('startDate')}
+          {...form.register('startDate', { deps: ['endDate'] })}
         />
       </FieldWrap>
       <FieldWrap label="Ends" htmlFor={`${idPrefix}-end`} error={e.endDate?.message}>
@@ -65,7 +102,7 @@ function YearFields({ form, idPrefix }: { form: UseFormReturn<YearForm>; idPrefi
           id={`${idPrefix}-end`}
           type="date"
           error={e.endDate?.message}
-          {...form.register('endDate')}
+          {...form.register('endDate', { deps: ['startDate'] })}
         />
       </FieldWrap>
     </>
@@ -79,8 +116,13 @@ export function AcademicYears() {
   const [deleting, setDeleting] = useState<Year | null>(null)
   const refresh = () => qc.invalidateQueries({ queryKey: ['academic-years'] })
 
-  const addForm = useForm<YearForm>({ resolver: zodResolver(yearSchema) })
-  const editForm = useForm<YearForm>({ resolver: zodResolver(yearSchema) })
+  const all = years.data?.items ?? []
+  // onTouched: the reason shows as soon as a field is left, not only after pressing Save.
+  const addForm = useForm<YearForm>({ resolver: zodResolver(yearSchema(all)), mode: 'onTouched' })
+  const editForm = useForm<YearForm>({
+    resolver: zodResolver(yearSchema(all.filter((y) => y.id !== editing?.id))),
+    mode: 'onTouched',
+  })
 
   const create = useMutation({
     mutationFn: (body: YearForm) => api<Year>('/academic-years', { method: 'POST', body }),

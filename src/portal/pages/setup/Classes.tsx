@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Copy, Pencil, Trash2 } from 'lucide-react'
-import { Input, Select } from '../../../components/ui/Field'
+import { FieldWrap, Input, Select } from '../../../components/ui/Field'
 import { api, type Schemas } from '../../api/client'
 import { Btn, ConfirmDialog, Dialog, PageHeader, TableState, errorText } from '../../ui'
 import { yearsQuery } from '../../api/lookups'
@@ -12,6 +12,16 @@ type Klass = Schemas['ClassDto']
 // "Std 10" after "Std 9": compare the numbers inside, then the text.
 const byStandard = (a: Klass, b: Klass) =>
   a.standard.localeCompare(b.standard, undefined, { numeric: true, sensitivity: 'base' })
+
+/** The API counts "std 6", "Std 6" and "Std  6" as the same class. */
+const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
+
+/** Why a class name can't be saved, or null. `others` excludes the class being renamed. */
+function standardError(value: string, others: Klass[], yearName = 'this year') {
+  if (!value.trim()) return 'Enter a class name, like Std 6'
+  const twin = others.find((c) => norm(c.standard) === norm(value))
+  return twin ? `${twin.standard} already exists in ${yearName}` : null
+}
 
 export function Classes() {
   const qc = useQueryClient()
@@ -47,6 +57,7 @@ export function Classes() {
     onSuccess: () => {
       toast.success(`Added ${newStandard.trim()}`)
       setNewStandard('')
+      setAddTried(false)
       refresh()
     },
     onError: (err) => toast.error(errorText(err)),
@@ -92,6 +103,17 @@ export function Classes() {
 
   const items = [...(classes.data?.items ?? [])].sort(byStandard)
   const otherYears = allYears.filter((y) => y.id !== yearId)
+  // Shown once the user tries to add (blank) or as soon as they type a name that exists.
+  const [addTried, setAddTried] = useState(false)
+  const addError = standardError(newStandard, items, year?.name)
+  const showAddError = addError && (addTried || newStandard.trim()) ? addError : null
+  const renameError = renaming
+    ? standardError(
+        renameTo,
+        items.filter((c) => c.id !== renaming.id),
+        year?.name
+      )
+    : null
 
   return (
     <div className="flex flex-col gap-5">
@@ -140,21 +162,37 @@ export function Classes() {
               {year?.name ?? 'Classes'} <span className="dt-count">{items.length}</span>
             </h2>
             <form
-              className="flex flex-wrap gap-2"
+              noValidate
+              className="flex flex-wrap items-start gap-2"
               onSubmit={(e) => {
                 e.preventDefault()
-                if (newStandard.trim()) create.mutate(newStandard.trim())
+                setAddTried(true)
+                if (!addError) create.mutate(newStandard.trim().replace(/\s+/g, ' '))
               }}
             >
-              <Input
-                aria-label="New standard"
-                placeholder="e.g. Std 11"
-                maxLength={20}
-                value={newStandard}
-                onChange={(e) => setNewStandard(e.target.value)}
-                className="min-h-11 w-44 py-2"
-              />
-              <Btn type="submit" busy={create.isPending} disabled={!newStandard.trim()}>
+              <div className="flex flex-col gap-1">
+                <Input
+                  aria-label="New standard"
+                  aria-invalid={!!showAddError}
+                  aria-describedby={showAddError ? 'add-class-error' : undefined}
+                  placeholder="e.g. Std 11"
+                  maxLength={20}
+                  value={newStandard}
+                  error={showAddError ?? undefined}
+                  onChange={(e) => setNewStandard(e.target.value)}
+                  className="min-h-11 w-44 py-2"
+                />
+                {showAddError && (
+                  <span
+                    id="add-class-error"
+                    role="alert"
+                    className="max-w-44 text-xs font-medium text-red-600"
+                  >
+                    {showAddError}
+                  </span>
+                )}
+              </div>
+              <Btn type="submit" busy={create.isPending}>
                 Add class
               </Btn>
             </form>
@@ -225,9 +263,10 @@ export function Classes() {
             </Btn>
             <Btn
               busy={rename.isPending}
-              disabled={!renameTo.trim()}
+              disabled={!!renameError}
               onClick={() =>
-                renaming && rename.mutate({ id: renaming.id, standard: renameTo.trim() })
+                renaming &&
+                rename.mutate({ id: renaming.id, standard: renameTo.trim().replace(/\s+/g, ' ') })
               }
             >
               Save
@@ -235,15 +274,15 @@ export function Classes() {
           </>
         }
       >
-        <label htmlFor="rename" className="text-heading text-sm font-medium">
-          Standard
-        </label>
-        <Input
-          id="rename"
-          maxLength={20}
-          value={renameTo}
-          onChange={(e) => setRenameTo(e.target.value)}
-        />
+        <FieldWrap label="Standard" htmlFor="rename" error={renameError ?? undefined}>
+          <Input
+            id="rename"
+            maxLength={20}
+            value={renameTo}
+            error={renameError ?? undefined}
+            onChange={(e) => setRenameTo(e.target.value)}
+          />
+        </FieldWrap>
       </Dialog>
 
       <Dialog

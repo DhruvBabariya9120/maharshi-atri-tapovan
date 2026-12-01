@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { api, type Schemas } from './client'
+import { UserFacingError, api, type Schemas } from './client'
 
 /** Small reference lists used across screens (pickers, labels). */
 
@@ -42,13 +42,15 @@ const LIMITS: Record<Purpose, { mb: number; types: string[] }> = {
   PAYMENT_SCREENSHOT: { mb: 5, types: ['image/jpeg', 'image/png', 'image/webp'] },
 }
 
+/** "PDF, JPG, PNG" for messages. */
+const typeNames = (purpose: Purpose) =>
+  LIMITS[purpose].types.map((t) => t.split('/')[1].toUpperCase().replace('JPEG', 'JPG'))
+
 /** Same limits the API enforces, checked first so the user hears about it straight away. */
 export function checkFile(file: File, purpose: Purpose): string | null {
   const { mb, types } = LIMITS[purpose]
-  if (!types.includes(file.type)) {
-    const names = types.map((t) => t.split('/')[1].toUpperCase().replace('JPEG', 'JPG'))
-    return `${file.name} wasn't uploaded. Use ${names.join(', ')}.`
-  }
+  if (!types.includes(file.type))
+    return `${file.name} wasn't uploaded. Use ${typeNames(purpose).join(', ')}.`
   if (file.size > mb * 1024 * 1024) return `${file.name} is larger than ${mb} MB.`
   return null
 }
@@ -66,7 +68,31 @@ export async function uploadFile(file: File, purpose: Purpose, studentId?: strin
   const form = new FormData()
   Object.entries(p.fields).forEach(([k, v]) => form.append(k, v))
   form.append('file', file)
-  const res = await fetch(p.uploadUrl, { method: p.method, body: form })
-  if (!res.ok) throw new Error(`Upload failed (${res.status}). Try again.`)
+  let res: Response
+  try {
+    res = await fetch(p.uploadUrl, { method: p.method, body: form })
+  } catch {
+    // Storage errors can come back without CORS headers, which fetch reports as a network error.
+    throw new UserFacingError(
+      `${file.name} wasn't uploaded. Check your connection, or that the file opens on your computer, and try again.`
+    )
+  }
+  if (!res.ok) {
+    // Cloudinary explains a rejected file as { error: { message } }, e.g. "Invalid image file".
+    const reason = await res
+      .json()
+      .then((b: { error?: { message?: string } }) => b?.error?.message)
+      .catch(() => undefined)
+    // "PDF, JPG or PNG"
+    const kinds = typeNames(purpose)
+      .join(', ')
+      .replace(/, ([^,]+)$/, ' or $1')
+    const why = reason ? ` (${reason.replace(/\.$/, '')})` : ''
+    throw new UserFacingError(
+      res.status >= 500
+        ? `${file.name} wasn't uploaded: the file storage had a problem. Try again in a minute.`
+        : `${file.name} wasn't uploaded${why}. Check that it's a real ${kinds} file and try again.`
+    )
+  }
   return p.key
 }

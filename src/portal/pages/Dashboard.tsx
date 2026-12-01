@@ -13,6 +13,7 @@ import {
 import { api, type Schemas } from '../api/client'
 import { useYears } from '../api/lookups'
 import { useSession } from '../auth/session'
+import { progressPercent } from '../format'
 import { PageHeader, Pill, errorText, fmtDate } from '../ui'
 import { FEE_TYPES, FeeTypeChip, MethodChip, ProgressBar, inr } from './fees/common'
 
@@ -23,10 +24,8 @@ const EXAM_TYPES = {
   OTHER_TEST: 'Test',
 } as const
 
-const pct = (part: string, whole: string) => {
-  const w = Number(whole)
-  return w > 0 ? Math.min(100, Math.round((Number(part) / w) * 100)) : 0
-}
+// Same rounding as the Fees page, so one fee never reads 21% there and 22% here.
+const pct = progressPercent
 
 /** "₹14.1L" for the per-standard bars, where full rupee amounts would crowd the row. */
 const short = (amount: string) => {

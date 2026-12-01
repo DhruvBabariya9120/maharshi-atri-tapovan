@@ -40,4 +40,4 @@ export const ordinal = (n: number) => {
   return n + (s[(v - 20) % 10] || s[v] || s[0])
 }
 
-export const pctText = (p: number) => `${p.toFixed(2)}%`
+export { pctText } from '../../format'
