@@ -2,10 +2,11 @@ import { delay, http, HttpResponse } from 'msw'
 import type { Schemas } from '../api/client'
 
 // Dev-only stand-in for the backend while it answers 501. Shapes follow openapi/tapovan.json.
-// Accounts: admin@tapovan.test and guardian@example.com, password "password123".
+// Accounts, password "password123": admin@tapovan.test (super admin), clerk@tapovan.test
+// (admin: amounts hidden), guardian@example.com (student).
 // Tokens for links: ?token=valid, ?token=expired, ?token=revoked.
 
-const users: Schemas['AuthUserDto'][] = [
+export const users: Schemas['AuthUserDto'][] = [
   {
     id: '00000000-0000-4000-8000-000000000001',
     email: 'admin@tapovan.test',
@@ -18,7 +19,54 @@ const users: Schemas['AuthUserDto'][] = [
     role: 'STUDENT',
     fullName: 'Aarav Patel',
   },
+  {
+    id: '00000000-0000-4000-8000-000000000003',
+    email: 'clerk@tapovan.test',
+    role: 'ADMIN',
+    fullName: 'Office Clerk',
+  },
 ]
+
+/** Admins with the super admin role (spec "Super admin role and hidden amounts"). */
+export const superAdmins = new Set(['00000000-0000-4000-8000-000000000001'])
+export const callerId = (r: Request) => r.headers.get('Authorization')?.split('.')[1]
+/** A signed-in admin who isn't a super admin: amounts hidden, super-admin actions refused. */
+export const isNormalAdmin = (r: Request) => {
+  const u = users.find((x) => x.id === callerId(r))
+  return u?.role === 'ADMIN' && !superAdmins.has(u.id)
+}
+
+/** Like the API: money fields (`…amount`, `…Amount`) come back null for a normal admin. */
+export function maskMoney<T>(r: Request, body: T): T {
+  if (!isNormalAdmin(r)) return body
+  const walk = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(walk)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(
+            Object.entries(v).map(([k, x]) => [k, /amount$/i.test(k) ? null : walk(x)])
+          )
+        : v
+  return walk(body) as T
+}
+
+/** Like the API: these refuse a normal admin with 403. Listed first in the worker. */
+const SUPER_ONLY: [method: 'post' | 'patch' | 'delete', path: string][] = [
+  ['post', '/api/v1/fees'],
+  ['post', '/api/v1/classes/:id/fees'],
+  ['patch', '/api/v1/fees/:id'],
+  ['delete', '/api/v1/fees/:id'],
+  ['post', '/api/v1/payments/:id/void'],
+  ['post', '/api/v1/admins'],
+  ['patch', '/api/v1/admins/:id/status'],
+  ['patch', '/api/v1/admins/:id/super-admin'],
+  ['delete', '/api/v1/admins/:id'],
+]
+export const superOnlyHandlers = SUPER_ONLY.map(([method, path]) =>
+  http[method](path, ({ request }) =>
+    isNormalAdmin(request) ? error(403, 'Only a super admin can do this') : undefined
+  )
+)
 const PASSWORD = 'password123'
 const SESSION_KEY = 'mock-session-user'
 const failures = new Map<string, number>()
@@ -46,7 +94,10 @@ const session = {
 const authResponse = (user: Schemas['AuthUserDto']): Schemas['AuthResponseDto'] => ({
   accessToken: `mock.${user.id}.${Date.now()}`,
   expiresIn: 900,
-  user,
+  user:
+    user.role === 'ADMIN'
+      ? ({ ...user, isSuperAdmin: superAdmins.has(user.id) } as Schemas['AuthUserDto'])
+      : user,
 })
 
 export const handlers = [

@@ -8,6 +8,9 @@ import { ApiError, api, type Schemas } from '../../api/client'
 import { Btn, Dialog, Pill, errorText, fmtDate } from '../../ui'
 import { FeeTypeChip, METHODS, REQUEST_STATUS, inr, waited } from './common'
 
+/** `feeRemainingAmount`: the fee's balance, sent with the request (super admin spec). */
+type Detail = Schemas['PaymentSubmissionDetailDto'] & { feeRemainingAmount?: string | null }
+
 const DECLINE_REASONS = [
   'UTR not found in the bank statement',
   'Amount received is different',
@@ -20,7 +23,7 @@ export function PaymentReview() {
   const qc = useQueryClient()
   const req = useQuery({
     queryKey: ['payment-submissions', id],
-    queryFn: () => api<Schemas['PaymentSubmissionDetailDto']>(`/payment-submissions/${id}`),
+    queryFn: () => api<Detail>(`/payment-submissions/${id}`),
   })
   const fees = useQuery({
     queryKey: ['students', req.data?.studentId, 'fees'],
@@ -80,7 +83,11 @@ export function PaymentReview() {
     )
   const r = req.data
   const fee = fees.data?.items.find((f) => f.id === r.studentFeeId)
-  const overBalance = fee && Number(r.amount) > Number(fee.remainingAmount)
+  // The balance comes with the request (spec: feeRemainingAmount), because a normal admin's
+  // fee list has its amounts held back. Older API builds: fall back to the fee list.
+  const remaining =
+    r.feeRemainingAmount ?? (fee?.remainingAmount != null ? fee.remainingAmount : null)
+  const overBalance = remaining !== null && Number(r.amount) > Number(remaining)
   const pending = r.status === 'PENDING'
 
   return (
@@ -162,11 +169,12 @@ export function PaymentReview() {
                   <dd className="text-heading">{r.note}</dd>
                 </>
               )}
-              {fee && (
+              {remaining !== null && (
                 <>
                   <dt className="text-muted">Fee balance</dt>
                   <dd className="text-heading tabular-nums">
-                    {inr(fee.remainingAmount)} of {inr(fee.totalAmount)}
+                    {inr(remaining)} still due
+                    {fee?.totalAmount != null && <> of {inr(fee.totalAmount)}</>}
                   </dd>
                 </>
               )}
@@ -194,8 +202,8 @@ export function PaymentReview() {
                   className="flex gap-2.5 rounded-xl bg-amber-50 px-3.5 py-3 text-[13px] text-amber-800"
                 >
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-                  The amount is more than the {inr(fee!.remainingAmount)} still due on this fee, so
-                  approving will fail. Decline and ask for the right amount.
+                  The amount is more than the {inr(remaining)} still due on this fee, so approving
+                  will fail. Decline and ask for the right amount.
                 </div>
               )}
               {(

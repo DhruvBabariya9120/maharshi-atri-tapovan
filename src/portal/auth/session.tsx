@@ -78,6 +78,28 @@ export function useSession() {
   return ctx
 }
 
+/**
+ * What the signed-in user may see and do. A super admin sees amounts and manages fees and
+ * admins; a normal admin doesn't. The API enforces the same rules: this only hides what would
+ * be refused. An API build without the flag treats every admin as a super admin (as before).
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function useCan() {
+  const { user } = useSession()
+  const superAdmin = user?.role === 'ADMIN' && user.isSuperAdmin !== false
+  return {
+    superAdmin,
+    /** Students always see their own amounts. */
+    seeAmounts: user?.role === 'STUDENT' || superAdmin,
+    /** Assign, edit and delete fees; void payments. */
+    manageFees: superAdmin,
+    /** Invite, deactivate, delete admins; grant or remove super admin. */
+    manageAdmins: superAdmin,
+    /** The API has the super admin role (sends the flag), so its new endpoints exist. */
+    rolesLive: user?.isSuperAdmin !== undefined,
+  }
+}
+
 // eslint-disable-next-line react-refresh/only-export-components
 export const homeFor = (role: AuthUser['role']) => (role === 'ADMIN' ? '/admin' : '/me')
 

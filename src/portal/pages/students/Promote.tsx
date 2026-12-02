@@ -6,6 +6,7 @@ import { ArrowRight, CheckCircle2 } from 'lucide-react'
 import { Select } from '../../../components/ui/Field'
 import { api, type Schemas } from '../../api/client'
 import { useClasses, useYears } from '../../api/lookups'
+import { useCan } from '../../auth/session'
 import { Btn, ConfirmDialog, PageHeader, Pill, TableState, errorText } from '../../ui'
 import { StudentAvatar, fullName } from './common'
 
@@ -36,6 +37,7 @@ function useEnrolledIn(yearId: string) {
 
 export function Promote() {
   const qc = useQueryClient()
+  const canAssign = useCan().manageFees
   const years = useYears()
   const sortedYears = [...years.items].sort((a, b) => a.startDate.localeCompare(b.startDate))
   const currentIdx = sortedYears.findIndex((y) => y.id === years.current?.id)
@@ -165,17 +167,22 @@ export function Promote() {
                 {done.yearName}
               </b>
               <span className="text-sm">
-                Their old enrollments stay as history. Assign the new year's fees next.
+                Their old enrollments stay as history.{' '}
+                {canAssign
+                  ? "Assign the new year's fees next."
+                  : "A super admin assigns the new year's fees."}
               </span>
             </span>
           </span>
           <span className="flex flex-wrap gap-2.5">
-            <Link
-              to="/admin/fees/assign"
-              className="inline-flex min-h-11 items-center rounded-full border border-green-300 bg-white px-5 text-sm font-medium text-green-900 hover:border-green-600"
-            >
-              Assign fees
-            </Link>
+            {canAssign && (
+              <Link
+                to="/admin/fees/assign"
+                className="inline-flex min-h-11 items-center rounded-full border border-green-300 bg-white px-5 text-sm font-medium text-green-900 hover:border-green-600"
+              >
+                Assign fees
+              </Link>
+            )}
             <Btn
               onClick={() => {
                 setDone(null)

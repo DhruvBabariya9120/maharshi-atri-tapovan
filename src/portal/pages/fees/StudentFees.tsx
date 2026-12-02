@@ -13,13 +13,16 @@ import {
   FeeStatusPill,
   FeeTypeChip,
   MethodChip,
+  MASKED_HINT,
   ProgressBar,
   inr,
   localToday,
   paidPercent,
+  useMoney,
   type FeeType,
   type Method,
 } from './common'
+import { useCan } from '../../auth/session'
 
 type Fee = Schemas['AdminStudentFeeDto']
 type Line = Schemas['AdminFeePaymentLineDto']
@@ -29,6 +32,9 @@ const today = localToday
 export function StudentFees({ studentId, readOnly }: { studentId: string; readOnly?: boolean }) {
   const qc = useQueryClient()
   const years = useYears()
+  // Normal admins record payments but see no amounts and can't change fees or void (spec).
+  const { visible, money } = useMoney()
+  const manage = useCan().manageFees && !readOnly
   const summary = useQuery({
     queryKey: ['students', studentId, 'fees'],
     queryFn: () => api<Schemas['AdminStudentFeeSummaryDto']>(`/students/${studentId}/fees`),
@@ -76,17 +82,18 @@ export function StudentFees({ studentId, readOnly }: { studentId: string; readOn
           [
             'Remaining',
             s.remainingAmount,
-            Number(s.remainingAmount) > 0 ? 'text-amber-700' : 'text-heading',
+            visible && Number(s.remainingAmount) > 0 ? 'text-amber-700' : 'text-heading',
           ],
         ].map(([label, value, tone]) => (
           <div key={label} className="dt flex flex-col gap-1 p-5">
             <span className="text-muted text-[13px]">{label}</span>
             <span className={`font-display text-2xl font-semibold tabular-nums ${tone}`}>
-              {inr(value)}
+              {money(value)}
             </span>
           </div>
         ))}
       </div>
+      {!visible && <p className="text-muted -mt-2 text-[13px]">{MASKED_HINT}</p>}
 
       <section className="dt">
         <div className="dt-bar">
@@ -102,12 +109,14 @@ export function StudentFees({ studentId, readOnly }: { studentId: string; readOn
               >
                 <Banknote className="h-4 w-4" aria-hidden /> Record cash
               </Btn>
-              <Link
-                to={`/admin/fees/assign?student=${studentId}`}
-                className="bg-brand hover:bg-brand-dark inline-flex min-h-11 items-center gap-2 rounded-full px-5 text-sm font-medium text-white"
-              >
-                <Plus className="h-4 w-4" aria-hidden /> Add fee
-              </Link>
+              {manage && (
+                <Link
+                  to={`/admin/fees/assign?student=${studentId}`}
+                  className="bg-brand hover:bg-brand-dark inline-flex min-h-11 items-center gap-2 rounded-full px-5 text-sm font-medium text-white"
+                >
+                  <Plus className="h-4 w-4" aria-hidden /> Add fee
+                </Link>
+              )}
             </div>
           )}
         </div>
@@ -144,7 +153,7 @@ export function StudentFees({ studentId, readOnly }: { studentId: string; readOn
                     {!readOnly && f.status !== 'PAID' && (
                       <Btn onClick={() => setPaying(f)}>Record payment</Btn>
                     )}
-                    {!readOnly && (
+                    {manage && (
                       <div className="ra">
                         <button
                           type="button"
@@ -172,19 +181,21 @@ export function StudentFees({ studentId, readOnly }: { studentId: string; readOn
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm tabular-nums">
-                  <div className="min-w-48 flex-1">
-                    <ProgressBar
-                      percent={paidPercent(f)}
-                      tone={f.status === 'PAID' ? 'green' : overdue ? 'red' : 'blue'}
-                    />
-                  </div>
+                  {visible && (
+                    <div className="min-w-48 flex-1">
+                      <ProgressBar
+                        percent={paidPercent(f)}
+                        tone={f.status === 'PAID' ? 'green' : overdue ? 'red' : 'blue'}
+                      />
+                    </div>
+                  )}
                   <span>
                     <span className="text-muted">Paid</span>{' '}
-                    <b className="text-heading">{inr(f.paidAmount)}</b> of {inr(f.totalAmount)}
+                    <b className="text-heading">{money(f.paidAmount)}</b> of {money(f.totalAmount)}
                   </span>
                   <span>
                     <span className="text-muted">Remaining</span>{' '}
-                    <b className="text-heading">{inr(f.remainingAmount)}</b>
+                    <b className="text-heading">{money(f.remainingAmount)}</b>
                   </span>
                 </div>
                 {f.payments.length > 0 && (
@@ -223,7 +234,7 @@ export function StudentFees({ studentId, readOnly }: { studentId: string; readOn
                             <td
                               className={`text-right font-semibold whitespace-nowrap ${p.voidedAt ? 'text-muted line-through' : 'text-heading'}`}
                             >
-                              {inr(p.amount)}
+                              {money(p.amount)}
                             </td>
                             <td>
                               {p.voidedAt ? (
@@ -243,7 +254,7 @@ export function StudentFees({ studentId, readOnly }: { studentId: string; readOn
                                   >
                                     <ReceiptText className="h-4 w-4" />
                                   </Link>
-                                  {!readOnly && (
+                                  {manage && (
                                     <button
                                       type="button"
                                       className="danger"
@@ -269,8 +280,10 @@ export function StudentFees({ studentId, readOnly }: { studentId: string; readOn
         </ul>
       </section>
       <p className="text-muted text-[13px]">
-        Payments can't be deleted. Void one with a reason to correct a mistake; voided payments
-        don't count as paid.
+        Payments can't be deleted.{' '}
+        {manage
+          ? "Void one with a reason to correct a mistake; voided payments don't count as paid."
+          : 'To correct a mistake, ask a super admin to void it.'}
       </p>
 
       {paying && (
@@ -310,7 +323,11 @@ function RecordPaymentDialog({
   onClose: () => void
   onSaved: () => void
 }) {
-  const [amount, setAmount] = useState(Number(fee.remainingAmount).toFixed(2))
+  // A normal admin doesn't see the balance: the box starts empty and the server refuses an
+  // overpayment instead of this form.
+  const { visible } = useMoney()
+  const balanceKnown = visible && fee.remainingAmount !== null
+  const [amount, setAmount] = useState(balanceKnown ? Number(fee.remainingAmount).toFixed(2) : '')
   const [method, setMethod] = useState<Method>('CASH')
   const [referenceNo, setReferenceNo] = useState('')
   const [paidOn, setPaidOn] = useState(today())
@@ -339,9 +356,10 @@ function RecordPaymentDialog({
     },
     onError: (err) => toast.error(errorText(err)),
   })
-  const tooMuch = MONEY.test(amount) && Number(amount) > Number(fee.remainingAmount)
-  const amountError =
-    !MONEY.test(amount) || Number(amount) <= 0
+  const tooMuch = balanceKnown && MONEY.test(amount) && Number(amount) > Number(fee.remainingAmount)
+  const amountError = !amount
+    ? undefined // empty box (normal admin): Save stays off until an amount is typed
+    : !MONEY.test(amount) || Number(amount) <= 0
       ? 'Enter an amount like 12000'
       : tooMuch
         ? `At most ${inr(fee.remainingAmount)}, the remaining balance`
@@ -374,7 +392,7 @@ function RecordPaymentDialog({
           </Btn>
           <Btn
             busy={save.isPending}
-            disabled={!!amountError || !!dateError || refMissing}
+            disabled={!amount || !!amountError || !!dateError || refMissing}
             onClick={() => save.mutate()}
           >
             Save payment
@@ -383,9 +401,18 @@ function RecordPaymentDialog({
       }
     >
       <p className="text-muted -mt-2">
-        {fee.title} · {inr(fee.remainingAmount)} remaining
+        {fee.title}
+        {balanceKnown && <> · {inr(fee.remainingAmount)} remaining</>}
       </p>
-      <FieldWrap label="Amount (₹)" htmlFor="rp-amount" error={amountError}>
+      <FieldWrap
+        label="Amount (₹)"
+        htmlFor="rp-amount"
+        required
+        hint={
+          balanceKnown ? undefined : 'Enter the amount received. It must not exceed what is due.'
+        }
+        error={amountError}
+      >
         <Input
           id="rp-amount"
           inputMode="decimal"

@@ -1,7 +1,15 @@
 import type { components } from './schema'
 
 export type Schemas = components['schemas']
-export type AuthUser = Schemas['AuthUserDto']
+
+/**
+ * Super admin flag (spec "Super admin role and hidden amounts"), sent on the signed-in user and
+ * on each admin. Not in openapi/tapovan.json yet: drop these extensions after `npm run gen:api`
+ * once the backend publishes it. Absent = an API build from before the role existed.
+ */
+type SuperAdminFlag = { isSuperAdmin?: boolean }
+export type AuthUser = Schemas['AuthUserDto'] & SuperAdminFlag
+export type AdminUser = Schemas['UserDto'] & SuperAdminFlag
 export type AuthResponse = Schemas['AuthResponseDto']
 
 const BASE = '/api/v1'
