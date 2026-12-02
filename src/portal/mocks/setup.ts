@@ -1,6 +1,22 @@
 import { delay, http, HttpResponse } from 'msw'
 import type { Schemas } from '../api/client'
-import { error } from './handlers'
+import { callerId, error, superAdmins, users } from './handlers'
+
+/** /me for whichever mock user is signed in (the student's is answered in fees.ts). */
+const meDto = (request: Request) => {
+  const u = users.find((x) => x.id === callerId(request)) ?? users[0]
+  return {
+    id: u.id,
+    email: u.email,
+    role: u.role,
+    fullName: u.fullName,
+    phone: me.phone,
+    isActive: true,
+    isSuperAdmin: u.role === 'ADMIN' ? superAdmins.has(u.id) : undefined,
+    createdAt: me.createdAt,
+    updatedAt: new Date().toISOString(),
+  }
+}
 
 // Dev-only P1 data: academic years, classes, subjects, grade scales, /me and sessions.
 // Kept in memory, so a page reload starts over.
@@ -262,36 +278,14 @@ export const setupHandlers = [
   }),
 
   /* me, password, sessions (works for whichever mock user is signed in) */
-  http.get('/api/v1/me', ({ request }) => {
-    const userId = request.headers.get('Authorization')?.split('.')[1]
-    const isAdmin = userId?.endsWith('1')
-    return HttpResponse.json({
-      id: userId ?? id(),
-      email: isAdmin ? 'admin@tapovan.test' : 'guardian@example.com',
-      role: isAdmin ? 'ADMIN' : 'STUDENT',
-      fullName: isAdmin ? 'School Admin' : 'Aarav Patel',
-      phone: me.phone,
-      isActive: true,
-      createdAt: me.createdAt,
-      updatedAt: new Date().toISOString(),
-    })
-  }),
+  http.get('/api/v1/me', ({ request }) => HttpResponse.json(meDto(request))),
   http.patch('/api/v1/me', async ({ request }) => {
     await delay(300)
     const b = await body<Schemas['UpdateMeDto']>(request)
     me.phone = b.phone ?? me.phone
-    const userId = request.headers.get('Authorization')?.split('.')[1]
-    const isAdmin = userId?.endsWith('1')
-    return HttpResponse.json({
-      id: userId ?? id(),
-      email: isAdmin ? 'admin@tapovan.test' : 'guardian@example.com',
-      role: isAdmin ? 'ADMIN' : 'STUDENT',
-      fullName: b.fullName ?? (isAdmin ? 'School Admin' : 'Aarav Patel'),
-      phone: me.phone,
-      isActive: true,
-      createdAt: me.createdAt,
-      updatedAt: new Date().toISOString(),
-    })
+    const u = users.find((x) => x.id === callerId(request))
+    if (u && b.fullName) u.fullName = b.fullName
+    return HttpResponse.json(meDto(request))
   }),
   http.post('/api/v1/auth/change-password', async ({ request }) => {
     await delay(400)

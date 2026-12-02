@@ -6,6 +6,7 @@ import { Search } from 'lucide-react'
 import { FieldWrap, Input, Select } from '../../../components/ui/Field'
 import { api, type Schemas } from '../../api/client'
 import { useClasses, useYears } from '../../api/lookups'
+import { useCan } from '../../auth/session'
 import { Btn, NoAcademicYear, PageHeader, errorText } from '../../ui'
 import { StudentAvatar, fullName } from '../students/common'
 import { FEE_TYPES, inr, type FeeType } from './common'
@@ -85,6 +86,7 @@ export function AssignFees() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const [params] = useSearchParams()
+  const can = useCan()
   const years = useYears()
   const yearId = years.current?.id ?? ''
   const classes = useClasses(yearId)
@@ -179,6 +181,20 @@ export function AssignFees() {
 
   const seg = (on: boolean) =>
     `inline-flex min-h-11 items-center rounded-full border px-5 text-sm font-medium ${on ? 'border-brand bg-tint-blue text-brand' : 'border-border text-content bg-white'}`
+
+  // Assigning fees is for super admins; the menu hides it, this covers a typed or old link.
+  if (!can.manageFees)
+    return (
+      <div className="flex flex-col gap-5">
+        <PageHeader title="Assign fees" />
+        <div className="dt flex flex-col items-start gap-2 p-6 text-sm">
+          <b className="text-heading">Only a super admin can assign fees.</b>
+          <Link to="/admin/fees" className="text-brand font-medium">
+            Back to fees
+          </Link>
+        </div>
+      </div>
+    )
 
   // Bills are created in the current year; without one the button just stays disabled.
   if (!years.isPending && !years.current)

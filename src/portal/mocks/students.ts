@@ -1,6 +1,6 @@
 import { delay, http, HttpResponse } from 'msw'
 import type { Schemas } from '../api/client'
-import { error } from './handlers'
+import { error, superAdmins } from './handlers'
 import { classes, years } from './setup'
 
 // Dev-only P2 data: students, enrollments, documents, uploads, admins and invitations.
@@ -191,7 +191,8 @@ const admins: Schemas['UserDto'][] = [
     updatedAt: now(),
   },
   {
-    id: id(),
+    // Signs in as the normal admin (handlers.ts).
+    id: '00000000-0000-4000-8000-000000000003',
     email: 'clerk@tapovan.test',
     role: 'ADMIN',
     fullName: 'Office Clerk',
@@ -297,6 +298,11 @@ const invite = (
   invitations.unshift(inv)
   return inv
 }
+
+const adminDto = (a: Schemas['UserDto']) => ({ ...a, isSuperAdmin: superAdmins.has(a.id) })
+/** `a` is the only active super admin left. */
+const lastSuper = (a: Schemas['UserDto']) =>
+  superAdmins.has(a.id) && admins.filter((x) => x.isActive && superAdmins.has(x.id)).length <= 1
 
 /** Archived (soft-deleted) students, kept so POST /students/:id/restore can bring them back. */
 const archived: Student[] = []
@@ -591,8 +597,33 @@ export const studentHandlers = [
   /* admins */
   http.get('/api/v1/admins', ({ request }) => {
     const active = new URL(request.url).searchParams.get('isActive')
-    const list = admins.filter((a) => active === null || String(a.isActive) === active)
+    const list = admins
+      .filter((a) => active === null || String(a.isActive) === active)
+      .map(adminDto)
     return HttpResponse.json({ items: list, page: 1, limit: 100, total: list.length })
+  }),
+  /* super admin role and delete (spec); superOnlyHandlers already refused a normal admin */
+  http.patch('/api/v1/admins/:id/super-admin', async ({ params, request }) => {
+    const a = admins.find((x) => x.id === params.id)
+    if (!a) return error(404, 'Admin not found')
+    const { isSuperAdmin } = await body<{ isSuperAdmin: boolean }>(request)
+    if (!isSuperAdmin) {
+      if (userIdFrom(request) === a.id)
+        return error(409, "You can't remove your own super admin role")
+      if (lastSuper(a)) return error(409, 'There must be at least one super admin')
+      superAdmins.delete(a.id)
+    } else superAdmins.add(a.id)
+    a.updatedAt = now()
+    return HttpResponse.json(adminDto(a))
+  }),
+  http.delete('/api/v1/admins/:id', ({ params, request }) => {
+    const i = admins.findIndex((x) => x.id === params.id)
+    if (i < 0) return error(404, 'Admin not found')
+    if (userIdFrom(request) === params.id) return error(409, "You can't delete your own account")
+    if (lastSuper(admins[i])) return error(409, 'There must be at least one super admin')
+    superAdmins.delete(admins[i].id)
+    admins.splice(i, 1)
+    return noContent()
   }),
   http.post('/api/v1/admins', async ({ request }) => {
     await delay(400)
@@ -614,8 +645,10 @@ export const studentHandlers = [
       return error(409, "You can't deactivate your own account")
     const a = admins.find((x) => x.id === params.id)
     if (!a) return error(404, 'Admin not found')
-    Object.assign(a, await body<Schemas['UpdateAdminStatusDto']>(request), { updatedAt: now() })
-    return HttpResponse.json(a)
+    const b = await body<Schemas['UpdateAdminStatusDto']>(request)
+    if (!b.isActive && lastSuper(a)) return error(409, 'There must be at least one super admin')
+    Object.assign(a, b, { updatedAt: now() })
+    return HttpResponse.json(adminDto(a))
   }),
 
   /* invitations */

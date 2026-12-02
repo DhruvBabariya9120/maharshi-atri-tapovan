@@ -15,7 +15,15 @@ import { useYears } from '../api/lookups'
 import { useSession } from '../auth/session'
 import { progressPercent } from '../format'
 import { PageHeader, Pill, errorText, fmtDate } from '../ui'
-import { FEE_TYPES, FeeTypeChip, MethodChip, ProgressBar, inr } from './fees/common'
+import {
+  FEE_TYPES,
+  FeeTypeChip,
+  MASKED_HINT,
+  MethodChip,
+  ProgressBar,
+  inr,
+  useMoney,
+} from './fees/common'
 
 const EXAM_TYPES = {
   SEMESTER: 'Semester',
@@ -70,6 +78,8 @@ function Stat({
 
 export function Dashboard() {
   const { user } = useSession()
+  // A normal admin sees counts but no amounts or percentages (super admin spec).
+  const { visible, money } = useMoney()
   const years = useYears()
   const yearId = years.current?.id
   const q = useQuery({
@@ -156,7 +166,7 @@ export function Dashboard() {
     f.overdueCount > 0 && {
       to: '/admin/fees?status=overdue',
       icon: <AlertTriangle className="h-5 w-5" aria-hidden />,
-      title: `${f.overdueCount} overdue ${f.overdueCount === 1 ? 'fee' : 'fees'} · ${inr(f.overdueAmount)}`,
+      title: `${f.overdueCount} overdue ${f.overdueCount === 1 ? 'fee' : 'fees'}${visible ? ` · ${inr(f.overdueAmount)}` : ''}`,
       body: 'Past the due date and not fully paid.',
       tone: 'bg-red-50 text-red-900',
     },
@@ -197,20 +207,24 @@ export function Dashboard() {
         <Stat
           icon={<Wallet className="h-4 w-4" aria-hidden />}
           label="Fees collected"
-          value={inr(f.collectedAmount)}
+          value={money(f.collectedAmount)}
           tone="text-green-700"
-          sub={`${pct(f.collectedAmount, f.totalAmount)}% of ${inr(f.totalAmount)} billed`}
+          sub={
+            visible
+              ? `${pct(f.collectedAmount, f.totalAmount)}% of ${inr(f.totalAmount)} billed`
+              : MASKED_HINT
+          }
         />
         <Stat
           icon={<Wallet className="h-4 w-4" aria-hidden />}
           label="Still to collect"
-          value={inr(f.pendingAmount)}
+          value={money(f.pendingAmount)}
           sub="Not yet paid this year"
         />
         <Stat
           icon={<AlertTriangle className="h-4 w-4" aria-hidden />}
           label="Overdue"
-          value={inr(f.overdueAmount)}
+          value={money(f.overdueAmount)}
           tone={f.overdueCount ? 'text-red-700' : 'text-heading'}
           sub={`${f.overdueCount} ${f.overdueCount === 1 ? 'fee' : 'fees'} past the due date`}
         />
@@ -224,7 +238,9 @@ export function Dashboard() {
             </h2>
             <span className="text-muted text-[13px]">Collected of billed</span>
           </div>
-          {d.feesByStandard.length ? (
+          {!visible ? (
+            <p className="text-muted text-sm">{MASKED_HINT}</p>
+          ) : d.feesByStandard.length ? (
             <ul className="flex flex-col gap-3.5">
               {d.feesByStandard.map((s) => (
                 <li
@@ -242,7 +258,7 @@ export function Dashboard() {
           ) : (
             <p className="text-muted text-sm">No fees billed this year yet.</p>
           )}
-          {f.byType.length > 0 && (
+          {visible && f.byType.length > 0 && (
             <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4">
               {f.byType.map((t) => (
                 <Link
@@ -326,7 +342,7 @@ export function Dashboard() {
                       <MethodChip method={p.method} />
                     </td>
                     <td className="text-heading text-right font-bold whitespace-nowrap tabular-nums">
-                      {inr(p.amount)}
+                      {money(p.amount)}
                     </td>
                     <td className="text-muted whitespace-nowrap">{fmtDate(p.paidOn)}</td>
                   </tr>

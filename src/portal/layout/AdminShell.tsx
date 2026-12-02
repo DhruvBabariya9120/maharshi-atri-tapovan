@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import logo from '../../assets/logo-128.png'
-import { useSession } from '../auth/session'
+import { useCan, useSession } from '../auth/session'
 
 type Item = { to: string; label: string; icon: LucideIcon; end?: boolean }
 
@@ -51,6 +51,9 @@ const pill = ({ isActive }: { isActive: boolean }) =>
 function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const { pathname } = useLocation()
   const inSetup = pathname.startsWith('/admin/setup')
+  // So people know which view they're in: super admins see amounts, admins see **.
+  // Only once the API sends the flag: before that every admin counts as a super admin.
+  const { superAdmin, rolesLive } = useCan()
 
   return (
     <div className="flex h-full flex-col gap-6 px-4 py-6">
@@ -58,7 +61,9 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         <img src={logo} alt="" className="h-10 w-10 rounded-full" />
         <div className="flex flex-col leading-tight">
           <span className="font-display text-heading text-[15px] font-semibold">Tapovan</span>
-          <span className="text-muted text-xs">Admin panel</span>
+          <span className="text-muted text-xs">
+            Admin panel{superAdmin && rolesLive ? ' · Super admin' : ''}
+          </span>
         </div>
       </div>
       <nav aria-label="Admin" className="flex flex-col gap-1" onClick={onNavigate}>

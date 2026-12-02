@@ -1,7 +1,7 @@
 import { delay, http, HttpResponse } from 'msw'
 import type { Schemas } from '../api/client'
 import { examStats } from './exams'
-import { error } from './handlers'
+import { error, maskMoney } from './handlers'
 import { classes, years } from './setup'
 import { enrollments, invitations, storage, students } from './students'
 
@@ -392,7 +392,7 @@ export const feeHandlers = [
           Number(b.isOverdue) - Number(a.isOverdue) ||
           (a.dueDate ?? '').localeCompare(b.dueDate ?? '')
       )
-    return HttpResponse.json(page(list, url))
+    return HttpResponse.json(maskMoney(request, page(list, url)))
   }),
   http.post('/api/v1/fees', async ({ request }) => {
     await delay(300)
@@ -435,11 +435,13 @@ export const feeHandlers = [
     fees.splice(i, 1)
     return new HttpResponse(null, { status: 204 })
   }),
-  http.get('/api/v1/students/:id/fees', ({ params }) =>
-    HttpResponse.json(summary(fees.filter((f) => f.studentId === params.id)))
+  http.get('/api/v1/students/:id/fees', ({ params, request }) =>
+    HttpResponse.json(maskMoney(request, summary(fees.filter((f) => f.studentId === params.id))))
   ),
-  http.get('/api/v1/fees/:id/payments', ({ params }) =>
-    HttpResponse.json(payments.filter((p) => p.studentFeeId === params.id).map(paymentDto))
+  http.get('/api/v1/fees/:id/payments', ({ params, request }) =>
+    HttpResponse.json(
+      maskMoney(request, payments.filter((p) => p.studentFeeId === params.id).map(paymentDto))
+    )
   ),
   http.post('/api/v1/classes/:id/fees', async ({ params, request }) => {
     await delay(400)
@@ -524,9 +526,12 @@ export const feeHandlers = [
   http.get('/api/v1/payment-submissions/:id', ({ params }) => {
     const s = submissions.find((x) => x.id === params.id)
     if (!s) return error(404, 'Request not found')
+    const fee = fees.find((f) => f.id === s.studentFeeId)
     return HttpResponse.json({
       ...submissionDto(s),
       screenshotUrl: URL.createObjectURL(storage.get(s.screenshotKey)!),
+      // Not masked: approving needs the balance (super admin spec).
+      feeRemainingAmount: fee ? money(fee.total - paidOf(fee)) : null,
     })
   }),
   http.post('/api/v1/payment-submissions/:id/approve', async ({ params }) => {
@@ -692,82 +697,87 @@ export const feeHandlers = [
       money(l.reduce((a, f) => a + Number(f[k]), 0))
     const overdue = dtos.filter((f) => f.isOverdue)
     const types = [...new Set(dtos.map((f) => f.feeType))]
-    return HttpResponse.json({
-      academicYearId: yearId,
-      students: {
-        total: students.length,
-        active: students.filter((s) => s.status === 'ACTIVE').length,
-        inactive: students.filter((s) => s.status === 'INACTIVE').length,
-        alumni: students.filter((s) => s.status === 'ALUMNI').length,
-      },
-      fees: {
-        totalAmount: sum(dtos, 'totalAmount'),
-        collectedAmount: sum(dtos, 'paidAmount'),
-        pendingAmount: sum(dtos, 'remainingAmount'),
-        overdueAmount: sum(overdue, 'remainingAmount'),
-        overdueCount: overdue.length,
-        byType: types.map((feeType) => {
-          const l = dtos.filter((f) => f.feeType === feeType)
-          return {
-            feeType,
-            totalAmount: sum(l, 'totalAmount'),
-            collectedAmount: sum(l, 'paidAmount'),
-            pendingAmount: sum(l, 'remainingAmount'),
-            overdueAmount: sum(
-              l.filter((f) => f.isOverdue),
-              'remainingAmount'
-            ),
-          }
-        }),
-      },
-      feesByStandard: classes
-        .filter((c) => c.academicYearId === yearId)
-        .map((c) => {
-          const l = dtos.filter((x) => classOf(x.studentId, yearId) === c.id)
-          const kinds = [...new Set(l.map((x) => x.feeType))]
-          return {
-            standard: c.standard,
-            billedAmount: sum(l, 'totalAmount'),
-            collectedAmount: sum(l, 'paidAmount'),
-            byType: kinds.map((feeType) => {
-              const k = l.filter((x) => x.feeType === feeType)
-              return {
-                feeType,
-                billedAmount: sum(k, 'totalAmount'),
-                collectedAmount: sum(k, 'paidAmount'),
-              }
-            }),
-          }
-        })
-        .filter((s) => Number(s.billedAmount) > 0)
-        .sort((a, b) => a.standard.localeCompare(b.standard, undefined, { numeric: true })),
-      attention: {
-        draftExamsMissingMarks: examStats().draftExamsMissingMarks,
-        examsChangedSincePublish: examStats().examsChangedSincePublish,
-        expiredInvites: invitations.filter((i) => i.status === 'EXPIRED').length,
-        pendingPaymentSubmissions: submissions.filter((s) => s.status === 'PENDING').length,
-      },
-      recentPayments: payments
-        .filter(
-          (p) =>
-            !p.voidedAt && fees.some((x) => x.id === p.studentFeeId && x.academicYearId === yearId)
-        )
-        .sort((a, b) => b.paidOn.localeCompare(a.paidOn) || b.createdAt.localeCompare(a.createdAt))
-        .slice(0, 6)
-        .map((p) => {
-          const fee = fees.find((x) => x.id === p.studentFeeId)!
-          return {
-            receiptNo: p.receiptNo,
-            studentName: nameOf(fee.studentId),
-            feeTitle: fee.title,
-            feeType: fee.feeType,
-            method: p.method,
-            amount: money(p.amount),
-            paidOn: p.paidOn,
-          }
-        }),
-      recentExams: examStats().recentExams,
-    })
+    return HttpResponse.json(
+      maskMoney(request, {
+        academicYearId: yearId,
+        students: {
+          total: students.length,
+          active: students.filter((s) => s.status === 'ACTIVE').length,
+          inactive: students.filter((s) => s.status === 'INACTIVE').length,
+          alumni: students.filter((s) => s.status === 'ALUMNI').length,
+        },
+        fees: {
+          totalAmount: sum(dtos, 'totalAmount'),
+          collectedAmount: sum(dtos, 'paidAmount'),
+          pendingAmount: sum(dtos, 'remainingAmount'),
+          overdueAmount: sum(overdue, 'remainingAmount'),
+          overdueCount: overdue.length,
+          byType: types.map((feeType) => {
+            const l = dtos.filter((f) => f.feeType === feeType)
+            return {
+              feeType,
+              totalAmount: sum(l, 'totalAmount'),
+              collectedAmount: sum(l, 'paidAmount'),
+              pendingAmount: sum(l, 'remainingAmount'),
+              overdueAmount: sum(
+                l.filter((f) => f.isOverdue),
+                'remainingAmount'
+              ),
+            }
+          }),
+        },
+        feesByStandard: classes
+          .filter((c) => c.academicYearId === yearId)
+          .map((c) => {
+            const l = dtos.filter((x) => classOf(x.studentId, yearId) === c.id)
+            const kinds = [...new Set(l.map((x) => x.feeType))]
+            return {
+              standard: c.standard,
+              billedAmount: sum(l, 'totalAmount'),
+              collectedAmount: sum(l, 'paidAmount'),
+              byType: kinds.map((feeType) => {
+                const k = l.filter((x) => x.feeType === feeType)
+                return {
+                  feeType,
+                  billedAmount: sum(k, 'totalAmount'),
+                  collectedAmount: sum(k, 'paidAmount'),
+                }
+              }),
+            }
+          })
+          .filter((s) => Number(s.billedAmount) > 0)
+          .sort((a, b) => a.standard.localeCompare(b.standard, undefined, { numeric: true })),
+        attention: {
+          draftExamsMissingMarks: examStats().draftExamsMissingMarks,
+          examsChangedSincePublish: examStats().examsChangedSincePublish,
+          expiredInvites: invitations.filter((i) => i.status === 'EXPIRED').length,
+          pendingPaymentSubmissions: submissions.filter((s) => s.status === 'PENDING').length,
+        },
+        recentPayments: payments
+          .filter(
+            (p) =>
+              !p.voidedAt &&
+              fees.some((x) => x.id === p.studentFeeId && x.academicYearId === yearId)
+          )
+          .sort(
+            (a, b) => b.paidOn.localeCompare(a.paidOn) || b.createdAt.localeCompare(a.createdAt)
+          )
+          .slice(0, 6)
+          .map((p) => {
+            const fee = fees.find((x) => x.id === p.studentFeeId)!
+            return {
+              receiptNo: p.receiptNo,
+              studentName: nameOf(fee.studentId),
+              feeTitle: fee.title,
+              feeType: fee.feeType,
+              method: p.method,
+              amount: money(p.amount),
+              paidOn: p.paidOn,
+            }
+          }),
+        recentExams: examStats().recentExams,
+      })
+    )
   }),
 ]
 

@@ -1,6 +1,8 @@
 /* eslint-disable react-refresh/only-export-components -- shared labels sit next to the small components that use them */
+import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, type Schemas } from '../../api/client'
+import { useCan } from '../../auth/session'
 import { progressPercent } from '../../format'
 import { Pill } from '../../ui'
 
@@ -33,12 +35,62 @@ const METHOD_DOT: Record<Method, string> = {
   CHEQUE: 'bg-amber-600',
 }
 
-/** Money comes from the API as a string ("45000.00"). Format it; never add amounts up here. */
+/** Shown in place of an amount the signed-in admin may not see. */
+export const MASKED = '**'
+
+/**
+ * Money comes from the API as a string ("45000.00"). Format it; never add amounts up here.
+ * `null` = the API held the amount back (a normal admin), so it shows masked.
+ */
 export const inr = (amount: string | number | null | undefined) =>
-  amount === null || amount === undefined || amount === ''
-    ? '—'
-    : '₹' +
-      Number(amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  amount === null
+    ? MASKED
+    : amount === undefined || amount === ''
+      ? '—'
+      : '₹' +
+        Number(amount).toLocaleString('en-IN', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })
+
+export const MASKED_HINT = 'Only a super admin can see amounts.'
+
+/**
+ * A redacted bar in place of an amount the admin may not see: a rupee sign and a solid block,
+ * no digits. The real number is never rendered (hidden text would still be in the page's copy,
+ * source and screen readers). Sized in `em`, so it fits a big stat card and a table cell alike.
+ */
+export function MaskedAmount() {
+  return (
+    <span
+      role="img"
+      aria-label="Hidden amount"
+      title={MASKED_HINT}
+      className="inline-flex items-center gap-[0.25em] align-middle select-none"
+    >
+      <span aria-hidden className="opacity-60">
+        ₹
+      </span>
+      <span
+        aria-hidden
+        className="inline-block h-[0.8em] w-[4.5em] rounded-[0.25em] bg-current opacity-25"
+      />
+    </span>
+  )
+}
+
+/**
+ * Amounts on admin screens other than payment requests and receipts. A normal admin sees a
+ * blurred placeholder and no percentages, even if an older API build still sends the figures.
+ */
+export function useMoney() {
+  const { seeAmounts } = useCan()
+  return {
+    visible: seeAmounts,
+    money: (v: string | number | null | undefined): ReactNode =>
+      seeAmounts && v !== null ? inr(v) : <MaskedAmount />,
+  }
+}
 
 /** Paid share of a fee, for progress bars only (display, not arithmetic on money). */
 export const paidPercent = (f: { totalAmount: string; paidAmount: string }) =>

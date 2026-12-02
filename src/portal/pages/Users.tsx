@@ -5,13 +5,13 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Mail, Pencil, Power, RotateCw, X } from 'lucide-react'
+import { Mail, Pencil, Power, RotateCw, ShieldCheck, ShieldOff, Trash2, X } from 'lucide-react'
 import { FieldWrap, Input, Select } from '../../components/ui/Field'
-import { api, type Schemas } from '../api/client'
-import { useSession } from '../auth/session'
+import { api, type AdminUser, type Schemas } from '../api/client'
+import { useCan, useSession } from '../auth/session'
 import { Btn, ConfirmDialog, Dialog, PageHeader, Pill, TableState, errorText, fmtDate } from '../ui'
 
-type Admin = Schemas['UserDto']
+type Admin = AdminUser
 type Invite = Schemas['InvitationDto']
 
 const initials = (name: string) =>
@@ -26,16 +26,22 @@ export function Users() {
   const [params, setParams] = useSearchParams()
   const tab = params.get('tab') === 'invites' ? 'invites' : 'admins'
   const [inviting, setInviting] = useState(false)
+  const can = useCan()
 
   return (
     <div className="flex flex-col gap-5">
       <PageHeader
         title="Users and invites"
-        sub="Admins who run the school office, and the invites sent to admins and students."
+        sub={
+          'Admins who run the school office, and the invites sent to admins and students.' +
+          (can.manageAdmins ? '' : ' Only a super admin can invite or change admins.')
+        }
         actions={
-          <Btn onClick={() => setInviting(true)}>
-            <Mail className="h-4 w-4" aria-hidden /> Invite an admin
-          </Btn>
+          can.manageAdmins && (
+            <Btn onClick={() => setInviting(true)}>
+              <Mail className="h-4 w-4" aria-hidden /> Invite an admin
+            </Btn>
+          )
         }
       />
       <nav aria-label="Users sections" className="border-border flex gap-7 border-b">
@@ -64,29 +70,73 @@ export function Users() {
 
 /* ---------- Admins ---------- */
 
+const adminsQuery = (active: '' | 'true' | 'false') => ({
+  queryKey: ['admins', active],
+  queryFn: () =>
+    api<Schemas['PaginatedAdminsDto']>('/admins', {
+      query: { isActive: active || undefined, limit: 100 },
+    }) as Promise<{ items: Admin[]; total: number }>,
+})
+
 function Admins() {
   const qc = useQueryClient()
   const { user } = useSession()
+  const can = useCan()
   const [active, setActive] = useState<'' | 'true' | 'false'>('')
-  const admins = useQuery({
-    queryKey: ['admins', active],
-    queryFn: () =>
-      api<Schemas['PaginatedAdminsDto']>('/admins', {
-        query: { isActive: active || undefined, limit: 100 },
-      }),
-  })
+  const admins = useQuery(adminsQuery(active))
+  // Everyone, whatever the filter: the "last active super admin" rule counts across all admins.
+  const everyone = useQuery(adminsQuery(''))
+  const activeSupers = (everyone.data?.items ?? []).filter((a) => a.isActive && a.isSuperAdmin)
+  const isLastSuper = (a: Admin) =>
+    can.rolesLive && !!a.isSuperAdmin && a.isActive && activeSupers.length <= 1
+  const LAST_SUPER = 'There must be at least one active super admin'
+
   const [editing, setEditing] = useState<Admin | null>(null)
   const [toggling, setToggling] = useState<Admin | null>(null)
+  const [roleFor, setRoleFor] = useState<Admin | null>(null)
+  const [deleting, setDeleting] = useState<Admin | null>(null)
+  const refresh = () => qc.invalidateQueries({ queryKey: ['admins'] })
+
   const status = useMutation({
     mutationFn: (a: Admin) =>
       api<Admin>(`/admins/${a.id}/status`, { method: 'PATCH', body: { isActive: !a.isActive } }),
     onSuccess: (a) => {
       toast.success(`${a.fullName} is now ${a.isActive ? 'active' : 'deactivated'}`)
       setToggling(null)
-      qc.invalidateQueries({ queryKey: ['admins'] })
+      refresh()
     },
     onError: (err) => {
       setToggling(null)
+      toast.error(errorText(err))
+    },
+  })
+  const role = useMutation({
+    mutationFn: (a: Admin) =>
+      api<Admin>(`/admins/${a.id}/super-admin`, {
+        method: 'PATCH',
+        body: { isSuperAdmin: !a.isSuperAdmin },
+      }),
+    onSuccess: (a) => {
+      toast.success(
+        a.isSuperAdmin ? `${a.fullName} is now a super admin` : `${a.fullName} is now an admin`
+      )
+      setRoleFor(null)
+      refresh()
+    },
+    onError: (err) => {
+      setRoleFor(null)
+      toast.error(errorText(err))
+    },
+  })
+  const remove = useMutation({
+    mutationFn: (a: Admin) => api(`/admins/${a.id}`, { method: 'DELETE' }),
+    onSuccess: (_, a) => {
+      toast.success(`${a.fullName} was removed. They can't sign in any more.`)
+      setDeleting(null)
+      refresh()
+    },
+    onError: (err) => {
+      setDeleting(null)
       toast.error(errorText(err))
     },
   })
@@ -117,12 +167,12 @@ function Admins() {
               <th>Phone</th>
               <th>Since</th>
               <th>Status</th>
-              <th className="text-right!">Actions</th>
+              {can.manageAdmins && <th className="text-right!">Actions</th>}
             </tr>
           </thead>
           <tbody>
             <TableState
-              cols={5}
+              cols={can.manageAdmins ? 5 : 4}
               loading={admins.isPending}
               error={admins.error}
               empty={!items.length}
@@ -150,39 +200,94 @@ function Admins() {
                   <td>{a.phone || '—'}</td>
                   <td className="text-muted text-[13px]">{fmtDate(a.createdAt)}</td>
                   <td>
-                    {a.isActive ? (
-                      <Pill tone="green">Active</Pill>
-                    ) : (
-                      <Pill tone="slate">Deactivated</Pill>
-                    )}
+                    <span className="flex flex-wrap gap-1.5">
+                      {a.isActive ? (
+                        <Pill tone="green">Active</Pill>
+                      ) : (
+                        <Pill tone="slate">Deactivated</Pill>
+                      )}
+                      {a.isSuperAdmin && <Pill tone="pink">Super admin</Pill>}
+                    </span>
                   </td>
-                  <td>
-                    <div className="ra">
-                      <button
-                        type="button"
-                        aria-label={`Edit ${a.fullName}`}
-                        onClick={() => setEditing(a)}
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        className={a.isActive ? 'danger' : undefined}
-                        aria-label={`${a.isActive ? 'Deactivate' : 'Activate'} ${a.fullName}`}
-                        title={
-                          self
-                            ? "You can't deactivate your own account"
-                            : a.isActive
-                              ? 'Deactivate'
-                              : 'Activate'
-                        }
-                        disabled={self}
-                        onClick={() => (a.isActive ? setToggling(a) : status.mutate(a))}
-                      >
-                        <Power className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </td>
+                  {can.manageAdmins && (
+                    <td>
+                      <div className="ra">
+                        <button
+                          type="button"
+                          aria-label={`Edit ${a.fullName}`}
+                          title="Edit"
+                          onClick={() => setEditing(a)}
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        {can.rolesLive && (
+                          <button
+                            type="button"
+                            aria-label={
+                              a.isSuperAdmin
+                                ? `Remove super admin from ${a.fullName}`
+                                : `Make ${a.fullName} a super admin`
+                            }
+                            title={
+                              self && a.isSuperAdmin
+                                ? "You can't remove your own super admin role"
+                                : isLastSuper(a)
+                                  ? LAST_SUPER
+                                  : !a.isActive
+                                    ? 'Activate them first'
+                                    : a.isSuperAdmin
+                                      ? 'Remove super admin'
+                                      : 'Make super admin'
+                            }
+                            disabled={(self && !!a.isSuperAdmin) || isLastSuper(a) || !a.isActive}
+                            onClick={() => setRoleFor(a)}
+                          >
+                            {a.isSuperAdmin ? (
+                              <ShieldOff className="h-4 w-4" />
+                            ) : (
+                              <ShieldCheck className="h-4 w-4" />
+                            )}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className={a.isActive ? 'danger' : undefined}
+                          aria-label={`${a.isActive ? 'Deactivate' : 'Activate'} ${a.fullName}`}
+                          title={
+                            self
+                              ? "You can't deactivate your own account"
+                              : isLastSuper(a)
+                                ? LAST_SUPER
+                                : a.isActive
+                                  ? 'Deactivate'
+                                  : 'Activate'
+                          }
+                          disabled={self || isLastSuper(a)}
+                          onClick={() => (a.isActive ? setToggling(a) : status.mutate(a))}
+                        >
+                          <Power className="h-4 w-4" />
+                        </button>
+                        {can.rolesLive && (
+                          <button
+                            type="button"
+                            className="danger"
+                            aria-label={`Delete ${a.fullName}`}
+                            title={
+                              self
+                                ? "You can't delete your own account"
+                                : isLastSuper(a)
+                                  ? LAST_SUPER
+                                  : 'Delete'
+                            }
+                            disabled={self || isLastSuper(a)}
+                            onClick={() => setDeleting(a)}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  )}
                 </tr>
               )
             })}
@@ -198,6 +303,44 @@ function Admins() {
         confirmLabel="Deactivate"
         busy={status.isPending}
         onConfirm={() => toggling && status.mutate(toggling)}
+      />
+      <ConfirmDialog
+        open={!!roleFor}
+        onClose={() => setRoleFor(null)}
+        variant={roleFor?.isSuperAdmin ? 'danger' : 'primary'}
+        title={
+          roleFor?.isSuperAdmin
+            ? `Remove super admin from ${roleFor.fullName}?`
+            : `Make ${roleFor?.fullName ?? ''} a super admin?`
+        }
+        body={
+          roleFor?.isSuperAdmin
+            ? 'They stay an admin, but no longer see amounts, assign or edit fees, void payments or manage admins.'
+            : 'They will see every amount, assign and edit fees, void payments, and invite, deactivate or delete admins, including you.'
+        }
+        confirmLabel={roleFor?.isSuperAdmin ? 'Remove super admin' : 'Make super admin'}
+        busy={role.isPending}
+        onConfirm={() => roleFor && role.mutate(roleFor)}
+      />
+      <ConfirmDialog
+        open={!!deleting}
+        onClose={() => setDeleting(null)}
+        title={`Delete ${deleting?.fullName ?? ''}?`}
+        body={
+          <>
+            <p>
+              <b className="text-heading">
+                {deleting?.fullName} ({deleting?.email})
+              </b>{' '}
+              is signed out everywhere, can't sign in again and disappears from this list. Their
+              past actions stay in the activity log under their name.
+            </p>
+            <p>To stop someone signing in for a while, deactivate them instead.</p>
+          </>
+        }
+        confirmLabel="Delete admin"
+        busy={remove.isPending}
+        onConfirm={() => deleting && remove.mutate(deleting)}
       />
     </section>
   )
@@ -327,6 +470,9 @@ function expiryHint(i: Invite) {
 
 function Invites() {
   const qc = useQueryClient()
+  // Resending or revoking an admin invite is managing admins (super admin only); student
+  // invites stay open to every admin.
+  const { manageAdmins } = useCan()
   const [status, setStatus] = useState<'' | Invite['status']>('')
   const [role, setRole] = useState<'' | Invite['role']>('')
   const invites = useQuery({
@@ -416,6 +562,7 @@ function Invites() {
             />
             {items.map((i) => {
               const hint = expiryHint(i)
+              const canAct = i.role === 'STUDENT' || manageAdmins
               return (
                 <tr key={i.id}>
                   <td>
@@ -442,7 +589,7 @@ function Invites() {
                   </td>
                   <td>
                     <div className="ra">
-                      {(i.status === 'PENDING' || i.status === 'EXPIRED') && (
+                      {canAct && (i.status === 'PENDING' || i.status === 'EXPIRED') && (
                         <button
                           type="button"
                           aria-label={`Resend invite to ${i.fullName}`}
@@ -453,7 +600,7 @@ function Invites() {
                           <RotateCw className="h-4 w-4" />
                         </button>
                       )}
-                      {i.status === 'PENDING' && (
+                      {canAct && i.status === 'PENDING' && (
                         <button
                           type="button"
                           className="danger"

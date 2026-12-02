@@ -11,16 +11,20 @@ import {
   FeeStatusPill,
   FeeTypeChip,
   ProgressBar,
-  inr,
+  MASKED_HINT,
   paidPercent,
+  useMoney,
   useStudentNames,
   type FeeType,
 } from './common'
+import { useCan } from '../../auth/session'
 
 const LIMIT = 25
 
 export function FeeOverview() {
   const navigate = useNavigate()
+  const { visible, money: inr } = useMoney()
+  const can = useCan()
   const [params, setParams] = useSearchParams()
   const q = params.get('q') ?? ''
   const classId = params.get('class') ?? ''
@@ -104,16 +108,19 @@ export function FeeOverview() {
         title="Fees"
         sub={
           years.current
-            ? `Every fee for ${years.current.name}, with what's paid and what's left.`
+            ? `Every fee for ${years.current.name}, with what's paid and what's left.` +
+              (visible ? '' : ` ${MASKED_HINT}`)
             : undefined
         }
         actions={
-          <Link
-            to="/admin/fees/assign"
-            className="bg-brand hover:bg-brand-dark inline-flex min-h-11 items-center gap-2 rounded-full px-5 text-sm font-medium text-white shadow-[0_8px_20px_-8px_rgba(29,78,216,0.6)]"
-          >
-            <Plus className="h-4 w-4" aria-hidden /> Assign fees
-          </Link>
+          can.manageFees && (
+            <Link
+              to="/admin/fees/assign"
+              className="bg-brand hover:bg-brand-dark inline-flex min-h-11 items-center gap-2 rounded-full px-5 text-sm font-medium text-white shadow-[0_8px_20px_-8px_rgba(29,78,216,0.6)]"
+            >
+              <Plus className="h-4 w-4" aria-hidden /> Assign fees
+            </Link>
+          )
         }
       />
 
@@ -143,9 +150,11 @@ export function FeeOverview() {
               className={`flex flex-col rounded-xl border px-3.5 py-2 text-left text-xs ${feeType === t.feeType ? 'border-brand bg-tint-blue-soft' : 'border-border bg-white hover:border-blue-300'}`}
             >
               <b className="text-heading text-[13px]">{FEE_TYPES[t.feeType]}</b>
-              <span className="text-muted tabular-nums">
-                {inr(t.collectedAmount)} of {inr(t.totalAmount)}
-              </span>
+              {visible && (
+                <span className="text-muted tabular-nums">
+                  {inr(t.collectedAmount)} of {inr(t.totalAmount)}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -266,23 +275,27 @@ export function FeeOverview() {
                       {inr(f.totalAmount)}
                     </td>
                     <td className="min-w-40">
-                      <div className="flex items-center gap-2.5">
-                        <div className="flex-1">
-                          <ProgressBar
-                            percent={paidPercent(f)}
-                            tone={
-                              f.isOverdue && f.status !== 'PAID'
-                                ? 'red'
-                                : f.status === 'PAID'
-                                  ? 'green'
-                                  : 'blue'
-                            }
-                          />
+                      {visible ? (
+                        <div className="flex items-center gap-2.5">
+                          <div className="flex-1">
+                            <ProgressBar
+                              percent={paidPercent(f)}
+                              tone={
+                                f.isOverdue && f.status !== 'PAID'
+                                  ? 'red'
+                                  : f.status === 'PAID'
+                                    ? 'green'
+                                    : 'blue'
+                              }
+                            />
+                          </div>
+                          <span className="text-muted w-9 text-right text-xs tabular-nums">
+                            {paidPercent(f)}%
+                          </span>
                         </div>
-                        <span className="text-muted w-9 text-right text-xs tabular-nums">
-                          {paidPercent(f)}%
-                        </span>
-                      </div>
+                      ) : (
+                        <span className="text-muted tabular-nums">{inr(f.paidAmount)}</span>
+                      )}
                     </td>
                     <td className="text-heading text-right font-semibold whitespace-nowrap tabular-nums">
                       {inr(f.remainingAmount)}
